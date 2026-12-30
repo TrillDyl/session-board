@@ -76,7 +76,7 @@ class PlatformTests(unittest.TestCase):
     def test_usage_command(self):
         done = subprocess.CompletedProcess([], 0, stdout=b'{"orgId":"demo"}')
         with patch.object(usage.subprocess,'run',return_value=done) as run:
-            self.assertEqual(usage.run('auth','status'), {'orgId':'demo'})
+            self.assertEqual(usage.run(usage.MAIN,'auth','status'), {'orgId':'demo'})
         self.assertEqual(run.call_args.kwargs['creationflags'], 0x08000000 if os.name=='nt' else 0)
 
     def test_same_account_in_two_folders(self):

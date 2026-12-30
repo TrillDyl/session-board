@@ -1507,7 +1507,8 @@ function usageHeader(){
     strip.replaceChildren(...current.map(a=>{
       const w=a.windows?.['5 hours'];
       const n=w&&!expired(a,'5 hours',w)?w.used:null;
-      const button=el('button',{title:'5-hour usage · '+label(a)+(staleFor(a)?' · Last recorded sample':'')},
+      const button=el('button',{title:[label(a),...Object.entries(a.windows||{}).filter(([k,w])=>!expired(a,k,w)).map(([k,w])=>k+' '+w.used+'%'),
+        a.at?(staleFor(a)?'Last recorded ':'Updated ')+new Date(a.at).toLocaleString():'No usage sample recorded'].join(' · ')},
         el('span',{text:label(a)}),el('b',{text:n==null?'—':n+'%'+(staleFor(a)?' *':'')}),meter(n,a));
       button.onclick=()=>{activeQuota=a.id;openOptions(label(a)+' usage');quotaPanel(a)};
       return button;
@@ -1515,15 +1516,16 @@ function usageHeader(){
   }
   if(activeQuota&&modal.open&&profile(activeQuota)){
     const account=profile(activeQuota);
-    if(panel.dataset.at!==String(account.at))quotaPanel(account);
+    if(panel.dataset.at!==quotaKey(account))quotaPanel(account);
     else for(const el of panel.querySelectorAll('[data-reset]'))el.textContent=resetText(+el.dataset.reset);
   }
 }
 function resetText(at){
   return at>Date.now()?'Resets in '+dur(at-Date.now())+' · '+new Date(at).toLocaleString():'Window ended · awaiting new sample';
 }
+const quotaKey=a=>[a.at,a.live,a.connect,a.wrongLogin,privateMode.checked].join();
 function quotaPanel(a){
-  panel.dataset.at=String(a.at);
+  panel.dataset.at=quotaKey(a);
   const nodes=[el('p',{text:[a.app,address(a)].filter(Boolean).join(' · ')})];
   for(const key of new Set(['5 hours','Weekly',...Object.keys(a.windows||{})])){
     const w=a.windows?.[key], old=!w||expired(a,key,w);
@@ -1532,7 +1534,13 @@ function quotaPanel(a){
       meter(old?0:w.used,a),el('small',{...(!old&&w?.reset?{'data-reset':w.reset}:{}),text:old&&w?'Last recorded '+w.used+'% · window expired':reset})));
   }
   nodes.push(el('p',{text:a.at?(staleFor(a)?'Stale sample · ':'Recorded ')+new Date(a.at).toLocaleString():'No usage sample recorded'}));
-  if(!demo&&a.app==='Claude'&&!a.live)nodes.push(el('small',{text:'Open the usage tray in this Claude profile to refresh its local history. Reset times are not stored in that history.'}));
+  if(a.connect){
+    const shell=/Mac/.test(navigator.platform)?'Terminal':'PowerShell';
+    nodes.push(el('strong',{text:a.wrongLogin?'That sign-in was for a different account':'Turn on live usage'}),
+      el('small',{text:(a.wrongLogin?'Run this again in '+shell+' and pick '+label(a)+' in the browser.':'Run this once in '+shell+' and pick '+label(a)+' in the browser.')
+        +' It is a separate sign-in, so your usual Claude Code account stays as it is. Usage appears here in a minute or two and uses no tokens.'}));
+    nodes.push(privateMode.checked?el('small',{text:'Turn off Privacy mode to see the command.'}):textBlock(a.connect));
+  }else if(!demo&&a.app==='Claude'&&!a.live)nodes.push(el('small',{text:'Waiting for a live reading. This is the last sample the Claude app saved.'}));
   if(!demo)nodes.push(el('button',{text:'Reload local data',id:'reloadQuota'}));
   panel.replaceChildren(...nodes);
   if(get('reloadQuota'))get('reloadQuota').onclick=()=>load();
