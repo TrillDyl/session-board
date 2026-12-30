@@ -4,6 +4,8 @@ Fork this repository, create a branch from main, and open a pull request against
 
 ## Local preview
 
+Use `py -3` in place of `python3` in Windows PowerShell. Run `python3 -m unittest -v` to exercise synthetic session fixtures. The Windows install test uses temporary configuration and startup directories and requires port 47615 to be free.
+
 For UI changes, serve the checkout on a temporary local port and open demo mode.
 
 ```sh

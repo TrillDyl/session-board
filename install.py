@@ -30,7 +30,7 @@ def service(command):
     subprocess.run(['launchctl',command,DOMAIN,str(PLIST)],check=command=='bootstrap')
 
 
-def install():
+def install(start_at_login=True):
     if not MARK.exists() and (PLIST.exists() or SKILL.exists() or any((APP/f).exists() for f in FILES)):
         sys.exit('An existing installation was found. Back it up and migrate it separately.')
     if WINDOWS and MARK.exists():
@@ -46,7 +46,7 @@ def install():
         shutil.copy2(HERE/name,APP/name)
     shutil.copy2(HERE/'SKILL.md',SKILL)
     if WINDOWS:
-        windows_service.configure(APP, not args.no_startup)
+        windows_service.configure(APP, start_at_login)
         windows_service.start(APP)
         print('Open http://127.0.0.1:47615/?project=all')
         return
@@ -79,4 +79,7 @@ if __name__=='__main__':
     if WINDOWS:
         parser.add_argument('--no-startup', action='store_true', help='Skip automatic startup at sign-in')
     args=parser.parse_args()
-    uninstall() if args.uninstall else install()
+    if args.uninstall:
+        uninstall()
+    else:
+        install(start_at_login=not getattr(args, 'no_startup', False))

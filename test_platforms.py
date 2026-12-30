@@ -30,6 +30,13 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(support.project_name('C:/Demo/Atlas/'),'Atlas')
         self.assertEqual(server.find_root('D:/Demo/Atlas'),r'D:\Demo\Atlas')
 
+    def test_profile_paths(self):
+        with tempfile.TemporaryDirectory() as root:
+            profile = Path(root)/'Claude'
+            (profile/'claude-code-sessions').mkdir(parents=True)
+            with patch.object(metrics,'profile_roots',return_value=[Path(root)]):
+                self.assertEqual(metrics.profiles(), [profile])
+
     def test_live_process(self):
         self.assertTrue(support.process_alive(os.getpid()))
         self.assertFalse(support.process_alive(0))
@@ -69,6 +76,16 @@ class PlatformTests(unittest.TestCase):
                 subprocess.run([sys.executable,str(hook)],input=json.dumps(data).encode(),check=True)
             data=json.loads((hook.parent/'state/example.json').read_bytes())
             self.assertEqual(data['status'],'working')
+
+    @unittest.skipUnless(os.name=='nt','Windows only')
+    def test_app_link(self):
+        import routing
+        sid='local_00000000-0000-0000-0000-000000000000'
+        with patch.object(metrics,'records',return_value=[dict(sessionId=sid)]), patch('os.startfile') as launch:
+            self.assertTrue(routing.open_chat('unrecognized'))
+            launch.assert_not_called()
+            self.assertEqual(routing.open_chat(sid),'')
+            launch.assert_called_once_with('claude://claude.ai/epitaxy/'+sid)
 
     @unittest.skipUnless(os.name=='nt','Windows only')
     def test_windows_install(self):
