@@ -1273,6 +1273,7 @@ function choices() {
   }));
   if(!matches.length)get('results').textContent='No matches';
 }
+if(!/Mac|iPhone|iPad/.test(navigator.platform))get('commands').querySelector('kbd').textContent='Ctrl K';
 get('commands').onclick=()=>{settings.open=false;command.value='';choices();palette.showModal();command.focus()};
 command.oninput=choices;
 command.onkeydown=e=>{
@@ -1531,7 +1532,7 @@ function quotaPanel(a){
       meter(old?0:w.used,a),el('small',{...(!old&&w?.reset?{'data-reset':w.reset}:{}),text:old&&w?'Last recorded '+w.used+'% · window expired':reset})));
   }
   nodes.push(el('p',{text:a.at?(staleFor(a)?'Stale sample · ':'Recorded ')+new Date(a.at).toLocaleString():'No usage sample recorded'}));
-  if(!demo&&a.app==='Claude')nodes.push(el('small',{text:'Open the usage tray in this Claude profile to refresh its local history. Reset times are not stored in that history.'}));
+  if(!demo&&a.app==='Claude'&&!a.live)nodes.push(el('small',{text:'Open the usage tray in this Claude profile to refresh its local history. Reset times are not stored in that history.'}));
   if(!demo)nodes.push(el('button',{text:'Reload local data',id:'reloadQuota'}));
   panel.replaceChildren(...nodes);
   if(get('reloadQuota'))get('reloadQuota').onclick=()=>load();

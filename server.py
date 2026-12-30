@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Serves the session board on this Mac only (127.0.0.1).
+"""Serves the session board on this computer only (127.0.0.1).
 
 GET /             the board page (index.html beside this file)
 GET /status.json  the project's chats and their agents, built on each request
@@ -10,10 +10,13 @@ GET /agent.json?id=  one agent in full: its prompt, steps and output.
 All three take ?project=: a folder path, a project's name (or part of it), or
 "all". Without it they show --root, so one server covers every project.
 
-Started at login by ~/Library/LaunchAgents/local.session-board.plist.
+Started at login by ~/Library/LaunchAgents/local.session-board.plist on macOS
+and by windows_service.py, from a Startup shortcut, on Windows.
 Usage: server.py --root <project folder> [--port 47615]
 """
 import argparse
+import ntpath
+from platform_support import hold, in_project, project_name, project_path
 import glob
 import json
 import os
@@ -27,6 +30,7 @@ import transcripts
 import providers
 import metrics
 import routing
+import usage
 import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -42,18 +46,16 @@ SAME_AGENT_MS = 90 * 1000
 ARGS = None
 LOCK = threading.Lock()
 DETAIL = {}     # agent id -> its full record, from the last build that saw it
+BOARDS = {}     # ?project= -> (when built, the response), shared by every open page
+SHARE_S = 2.5   # just under the page's fastest refresh
 
 
 def load_json(path):
     try:
-        with open(path) as f:
+        with open(path, encoding='utf-8-sig') as f:
             return json.load(f)
     except Exception:
         return None
-
-
-def in_project(cwd, root):
-    return bool(cwd) and (cwd == root or cwd.startswith(root.rstrip('/') + '/'))
 
 
 def hook_agents(hook, known):
@@ -99,7 +101,7 @@ def projects(recs):
     """Every folder that has had a chat, most recently used first."""
     found = {}
     for r in recs:
-        p = found.setdefault(r['cwd'], {'path': r['cwd'], 'name': os.path.basename(r['cwd'].rstrip('/')),
+        p = found.setdefault(project_path(r['cwd']), {'path': r['cwd'], 'name': project_name(r['cwd']),
                                         'chats': 0, 'working': 0, 'unread': 0, 'lastActivityAt': 0})
         edge = r.get('lastTurnEdgeAt') or r.get('lastActivityAt') or 0
         p['lastActivityAt'] = max(p['lastActivityAt'], edge)
@@ -120,6 +122,8 @@ def find_root(wanted):
         return ARGS.root
     if wanted.lower() == 'all':
         return '/'
+    if ntpath.splitdrive(wanted)[0] and ntpath.isabs(wanted):
+        return ntpath.normpath(wanted)
     if wanted.startswith('/'):
         return wanted.rstrip('/') or '/'
     key = re.sub(r'[^a-z0-9]', '', wanted.lower())
@@ -185,7 +189,7 @@ def build(root):
             'id': sid,
             'title': title,
             'cwd': r['cwd'], 'account': r['account'],
-            'project': os.path.basename(r['cwd'].rstrip('/')),
+            'project': project_name(r['cwd']),
             'status': status,
             'why': why,
             'startedAt': r.get('createdAt'),
@@ -211,7 +215,7 @@ def build(root):
             'id': sid,
             'title': title + ' (terminal)',
             'cwd': h.get('cwd'),
-            'project': os.path.basename((h.get('cwd') or '').rstrip('/')),
+            'project': project_name(h.get('cwd')),
             'status': status,
             'why': h.get('why'),
             'startedAt': h.get('startedAt'),
@@ -237,7 +241,7 @@ def build(root):
         title = (chat.first_prompt or 'Terminal chat') + ' (terminal)'
         running = any(a['status'] == 'working' for a in found)
         chats.append({
-            'id': sid, 'title': title, 'cwd': chat.cwd, 'project': os.path.basename(chat.cwd.rstrip('/')),
+            'id': sid, 'title': title, 'cwd': chat.cwd, 'project': project_name(chat.cwd),
             'status': 'working' if running else 'done',
             'why': 'agents' if running else None,
             'startedAt': min(a['startedAt'] for a in found), 'turnStartedAt': None, 'waitingSince': None,
@@ -263,17 +267,33 @@ def build(root):
         c['finishedAgents'] = count.get(c['id'], 0)
     DETAIL.update((a['id'], a) for a in agents)
 
+    folders_all = projects(recs + folders)
+    canonical = {project_path(p['path']):p['path'] for p in folders_all}
+    for c in chats:
+        c['cwd'] = canonical.get(project_path(c['cwd']),c['cwd'])
+    root = canonical.get(project_path(root), root)
     return {
         'version': 5,
         'accounts': metrics.accounts(recs,extra),
         'updatedAt': now,
         'root': root,
-        'project': os.path.basename(root.rstrip('/')) or 'All projects',
-        'projects': projects(recs + folders),
+        'project': project_name(root) or 'All projects',
+        'projects': folders_all,
         'chats': chats,
         'agents': [for_list(a) for a in running + finished],
         'error': warning,
     }
+
+
+def board_json(project):
+    with LOCK:
+        for key in [k for k, (at, _) in BOARDS.items() if time.monotonic() - at >= SHARE_S]:
+            del BOARDS[key]
+        if project not in BOARDS:
+            root = find_root(project)
+            board = build(root) if root else {'error': 'No project matches', 'projects': projects(records() + providers.codex(int(time.time()*1000))[1])}
+            BOARDS[project] = time.monotonic(), json.dumps(board).encode()
+        return BOARDS[project][1]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -316,14 +336,15 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 self.send(500, b'index.html is missing', 'text/plain')
         elif path == '/status.json':
+            usage.WANTED.set()
             try:
-                with LOCK:
-                    root = find_root(query.get('project'))
-                    board = build(root) if root else {'error': 'No project matches', 'projects': projects(records() + providers.codex(int(time.time()*1000))[1])}
-                body = json.dumps(board).encode()
-                self.send(200, body, 'application/json')
+                code, body = 200, board_json(query.get('project'))
             except Exception as err:
-                self.send(500, json.dumps({'error': str(err)}).encode(), 'application/json')
+                code, body = 500, json.dumps({'error': str(err)}).encode()
+            try:
+                self.send(code, body, 'application/json')
+            except ConnectionError:
+                pass    # the page was closed or reloaded before the answer
         elif path == '/preview.json':
             with LOCK:
                 data = providers.preview(query.get('id'))
@@ -354,14 +375,42 @@ def warm_up():
         pass
 
 
+class BoardServer(ThreadingHTTPServer):
+    # On Windows this option would let a second board share a port already in use.
+    allow_reuse_address = os.name != 'nt'
+
+
+def serve_until_stopped(http):
+    """Serve for windows_service.py: hold .board-running until .board-stop appears."""
+    ready, stop = os.path.join(HERE, '.board-running'), os.path.join(HERE, '.board-stop')
+    held = None
+    for _ in range(50):     # whoever is checking for a running board holds it for an instant
+        held = hold(ready)
+        if held:
+            break
+        time.sleep(.1)
+    if not held:
+        raise SystemExit('Session Board is already running.')
+    http.timeout = .25
+    with held:
+        while not os.path.exists(stop):
+            http.handle_request()
+
+
 def main():
     global ARGS
     ap = argparse.ArgumentParser()
     ap.add_argument('--root', required=True)
     ap.add_argument('--port', type=int, default=47615)
+    ap.add_argument('--managed', action='store_true', help=argparse.SUPPRESS)
     ARGS = ap.parse_args()
     threading.Thread(target=warm_up, daemon=True).start()
-    ThreadingHTTPServer(('127.0.0.1', ARGS.port), Handler).serve_forever()
+    threading.Thread(target=usage.watch, daemon=True).start()
+    with BoardServer(('127.0.0.1', ARGS.port), Handler) as http:
+        if ARGS.managed:
+            serve_until_stopped(http)
+        else:
+            http.serve_forever()
 
 
 if __name__ == '__main__':

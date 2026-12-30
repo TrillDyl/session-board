@@ -13,4 +13,4 @@ Open the board in the built-in browser with preview_start if available, otherwis
 - Demo opens http://127.0.0.1:47615/?demo
 - For a named project, use its URL-encoded name as the project parameter.
 
-Reply with one short line. The login service reads sessions automatically. If the page fails to load, run `launchctl kickstart gui/$(id -u)/local.session-board` and try again. Avoid printing transcript data.
+Reply with one short line. The login service reads sessions automatically. On Windows, encode the full drive path including the colon and backslashes. If the page fails to load on Windows, run `Start-Process "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\Session Board.lnk"` in PowerShell and try again. On macOS, if the page fails to load, run `launchctl kickstart gui/$(id -u)/local.session-board` and try again. Avoid printing transcript data.

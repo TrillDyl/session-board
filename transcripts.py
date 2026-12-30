@@ -9,6 +9,7 @@ These files aren't an official interface, so an app update can change them.
 Files only grow, so each is read once and then only from where it left off.
 """
 import datetime
+from platform_support import process_alive
 import glob
 import json
 import os
@@ -20,9 +21,11 @@ MAX_STEPS = 300
 MAX_TEXT = 200000
 
 # Another coding agent run from the shell in the background (Codex, claude -p, Gemini).
-CLI_AGENT = re.compile(r'\bcodex\b[\s\S]*\bexec\b|\bclaude\s+(?:-p|--print)\b|\bgemini\s+(?:-p|--prompt)\b')
+CLI_AGENT = re.compile(r'\bcodex\b[\s\S]*\bexec\b|\bclaude(?:\.exe|\.cmd)?\s+(?:-p|--print)\b|\bgemini(?:\.cmd)?\s+(?:-p|--prompt)\b')
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n(.*?)\n\s*\2\b", re.S)
-OUTPUT_FILE = re.compile(r'Output is being written to: (/(?:private/)?tmp/claude-[^\n]*?/tasks/\w+\.output)')
+OUTPUT_FILE = re.compile(r'Output is being written to: ('
+                         r'/(?:private/)?tmp/claude-[^\n]*?/tasks/\w+\.output|'
+                         r'[A-Za-z]:[\\/][^\n]*?[\\/]claude[\\/-][^\n]*?[\\/]tasks[\\/]\w+\.output)')
 
 
 def ms(stamp):
@@ -61,7 +64,7 @@ def describe(name, args):
     args = args if isinstance(args, dict) else {}
     path = str(args.get('file_path') or args.get('notebook_path') or args.get('path') or '')
     base = os.path.basename(path.rstrip('/'))
-    if name == 'Bash':
+    if name in ('Bash', 'PowerShell'):
         cmd = str(args.get('command') or '')
         # Agents often start with a cd; what follows it says more.
         short = re.sub(r'^\s*cd\s+("[^"]*"|\'[^\']*\'|\S+)\s*(&&|;|\n)\s*', '', cmd)
@@ -288,7 +291,7 @@ class ChatFile(Tail):
         elif b.get('name') == 'AskUserQuestion':
             self.watch.add(b['id'].encode())
             self.questions[b['id']] = at
-        elif b.get('name') == 'Bash' and args.get('run_in_background'):
+        elif b.get('name') in ('Bash', 'PowerShell') and args.get('run_in_background'):
             cmd = str(args.get('command') or '')
             if CLI_AGENT.search(cmd):
                 bodies = [m.group(3) for m in HEREDOC.finditer(cmd)]
@@ -342,9 +345,10 @@ def live_sessions():
     live = set()
     for p in glob.glob(os.path.join(CLAUDE, 'sessions', '*.json')):
         try:
-            with open(p) as f:
+            with open(p, encoding='utf-8-sig') as f:
                 r = json.load(f)
-            os.kill(int(r['pid']), 0)
+            if not process_alive(int(r['pid'])):
+                continue
             live.add(r['sessionId'])
         except Exception:
             pass
@@ -366,7 +370,7 @@ def chat_path(session_id):
 
 def recent_chats_with_agents(root, since_ms):
     """Transcripts under root touched since then that started subagents: {session id: path}."""
-    prefix = re.sub(r'[^A-Za-z0-9]', '-', root.rstrip('/'))
+    prefix = '' if os.name == 'nt' else re.sub(r'[^A-Za-z0-9]', '-', root.rstrip('/'))
     out = {}
     for p in glob.glob(os.path.join(PROJECTS, glob.escape(prefix) + '*', '*.jsonl')):
         try:
@@ -379,7 +383,7 @@ def recent_chats_with_agents(root, since_ms):
 
 def read_output(path):
     try:
-        with open(path, errors='replace') as f:
+        with open(path, encoding='utf-8', errors='replace') as f:
             return cap(f.read(MAX_TEXT * 4))
     except OSError:
         return ''
@@ -391,7 +395,7 @@ def agents_in(path, alive):
     out, spawners = [], {}
     for p in glob.glob(os.path.join(glob.escape(path[:-6]), 'subagents', 'agent-*.jsonl')):
         try:
-            with open(p[:-6] + '.meta.json') as f:
+            with open(p[:-6] + '.meta.json', encoding='utf-8-sig') as f:
                 meta = json.load(f)
         except Exception:
             meta = {}

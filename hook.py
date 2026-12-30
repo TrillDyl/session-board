@@ -5,7 +5,7 @@ Run by Claude Code at each hook event (see the project's settings.local.json).
 It records one small JSON file per chat in ~/.claude/session-board/state/ and
 exits at once. It never prints and always exits 0, so it can't block a chat.
 """
-import fcntl
+
 import json
 import os
 import sys
@@ -108,7 +108,7 @@ def apply(s, e, now):
 
 def main():
     try:
-        e = json.load(sys.stdin)
+        e = json.loads(sys.stdin.buffer.read())
     except Exception:
         return
     sid = e.get('session_id')
@@ -117,8 +117,14 @@ def main():
     os.makedirs(STATE_DIR, exist_ok=True)
     now = int(time.time() * 1000)
     path = os.path.join(STATE_DIR, os.path.basename(sid) + '.json')
-    with open(path, 'a+') as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+    with open(path, 'a+', encoding='utf-8') as f:
+        if os.name == 'nt':
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)
         f.seek(0)
         raw = f.read()
         try:

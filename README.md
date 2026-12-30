@@ -1,8 +1,8 @@
 # Session Board
 
-A local dashboard for Claude Code and Codex on macOS. See which sessions need a reply, follow agent activity, and read recent responses without switching apps.
+A local dashboard for Claude Code and Codex on Windows and macOS. See which sessions need a reply, follow agent activity, and read recent responses without switching apps.
 
-[Quick start](#quick-start-on-macos) · [Codex](#inside-codex) · [Claude Code](#inside-claude-code) · [Keyboard shortcuts](#using-the-board)
+[Windows setup](#quick-start-on-windows) · [macOS setup](#quick-start-on-macos) · [Codex](#inside-codex) · [Claude Code](#inside-claude-code) · [Keyboard shortcuts](#using-the-board)
 
 ## Inside Codex
 
@@ -12,7 +12,7 @@ Keep the board beside your conversation. In this example, **Review checkout copy
 | --- | --- |
 | ![Five fictional sessions in a 605-pixel-wide Codex browser pane with Filters collapsed](docs/codex-pane.jpg) | ![Session details in Codex showing a response, recorded tokens and the activity timeline](docs/codex-details.jpg) |
 
-After [starting the local service](#3-start-the-live-board), ask Codex to open the demo with this prompt.
+After starting the local service on [Windows](#quick-start-on-windows) or [macOS](#quick-start-on-macos), ask Codex to open the demo with this prompt.
 
 > Open http://127.0.0.1:47615/?demo in the in-app browser beside this chat.
 
@@ -42,6 +42,41 @@ Both apps display the same local board. To switch from fictional data to your ow
 - **Follow progress** through expandable agent prompts, activity, output, token counts and a resizable session preview.
 - **Choose your workspace** with expandable sessions, board columns or a compact list. Collapse Filters to save room in a side tab. Press `/` to reopen search.
 - **Watch usage** with locally recorded five-hour and weekly limits, reset times where available, and optional alerts.
+
+## Quick start on Windows
+
+Use Windows 10 or 11, native Windows Python 3.9 or newer, Git and a modern browser. No administrator access, Python packages or API keys are required. Run these commands in **PowerShell** under the same Windows account as your desktop apps. If your Python installation provides `python` instead of `py`, use `python` in place of `py -3`.
+
+```powershell
+git clone https://github.com/TrillDyl/session-board.git
+cd session-board
+py -3 --version
+py -3 install.py
+Start-Process "http://127.0.0.1:47615/?project=all"
+```
+
+The installer starts the board in the background, installs the Claude skill and creates a **Session Board** shortcut in your user Startup folder. It runs again at sign-in. Run `py -3 install.py --no-startup` to start the board without keeping a sign-in shortcut. Rerun the same command to restart it.
+
+**Try it without installing.** Run `py -3 -m http.server 8080 --bind 127.0.0.1` in a clean checkout and open [the fictional demo](http://127.0.0.1:8080/?demo). For live data in a foreground terminal use `py -3 server.py --root /` instead, then open [all sessions](http://127.0.0.1:47615/?project=all). Stop a foreground server with Ctrl+C. Only run one live board per port.
+
+### Windows data and app links
+
+- Claude Desktop records are discovered under `%APPDATA%\Claude*\claude-code-sessions` and `%LOCALAPPDATA%\Packages\Claude*\LocalCache\Roaming\Claude*\claude-code-sessions`.
+- Claude Code transcripts default to `%USERPROFILE%\.claude\projects`. Codex reads from `%USERPROFILE%\.codex`. Set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` before installation to override these defaults. Native Windows and WSL use separate home directories.
+- Windows uses the registered `claude://` and `codex://` handlers. The active app profile may differ from the board filter. Targeting a specific running Claude profile is macOS-only.
+- To open a project directly, use a URL such as `http://127.0.0.1:47615/?project=C%3A%5CProjects%5CAtlas`. The project picker handles encoding automatically.
+
+### Windows updates and removal
+
+From the checkout, run `git pull --ff-only`, then rerun your install command to update. The installer stops the running copy, replaces it and starts the new one. Run `py -3 install.py --uninstall` to stop the managed process and remove the startup shortcut, skill and installed code. Logs, local state, original transcripts and browser preferences remain.
+
+If the board stops, start it again from its shortcut:
+
+```powershell
+Start-Process "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\Session Board.lnk"
+```
+
+If you installed with `--no-startup` there is no shortcut, so rerun the install command instead. If startup fails, check `%USERPROFILE%\.claude\session-board\server.log` or the matching folder under your custom Claude configuration directory. Check for an existing server on port 47615 before retrying. Only one live board can use the port. If Startup is disabled by policy, use the foreground command. If the shortcut does not appear with Python from the Microsoft Store, which can redirect writes under AppData, install Python from python.org and rerun the installer.
 
 ## Quick start on macOS
 
@@ -106,7 +141,9 @@ Run `python3 install.py --uninstall` to remove an installation managed by this s
 
 ## Data and privacy
 
-The service listens on 127.0.0.1 port 47615. It reads local app files and serves session data to the browser. Keep the port private. Other processes on this Mac can access it. Session names, paths, prompts and responses can contain sensitive information.
+The service listens on 127.0.0.1 port 47615. It reads local app files and serves session data to the browser. Keep the port private. Other processes on this computer can access it. Session names, paths, prompts and responses can contain sensitive information.
+
+While a page is open, the board also runs your installed Claude Code (`claude auth status` and `claude -p /usage`) about every two minutes to read current plan limits. Claude Code contacts Anthropic with its own sign-in. The board sends no session data and the command uses no tokens. Without Claude Code installed and signed in, this step is skipped.
 
 Privacy mode masks project names and titles on screen, hides agents and previews, and suppresses new alerts in the current tab. It does not remove data from the server, browser memory, URL, other tabs or notifications already delivered. Use demo mode for screenshots. Demo mode generates sample records without fetching sessions.
 
@@ -116,24 +153,24 @@ By default the board polls every three seconds. Claude and Codex use different l
 
 If the board looks empty, select All projects, clear the filters, and check Focus mode and Project visibility in Settings.
 
-If the page is unavailable, run `launchctl kickstart -k gui/$(id -u)/local.session-board` for a script-managed installation. Check the service log in the session-board folder under your Claude configuration directory.
+On macOS, if the page is unavailable, run `launchctl kickstart -k gui/$(id -u)/local.session-board` for a script-managed installation. Check the service log in the session-board folder under your Claude configuration directory.
 
 ## Accounts and project visibility
 
 Use **Settings → Project visibility** to uncheck a folder for All sessions. Select a profile in the dialog to hide folders for that account only. A global exclusion overrides individual account settings. Hidden folders remain in the project picker. New projects are visible by default. Preferences are stored in the current browser, and demo exclusions are independent.
 
-The board groups macOS Claude profile records by account ID across Claude and Claude-Work data directories. The account menu remembers your last choice. Terminal sessions without a profile appear under All Claude. Edit labels in **Settings → Accounts**. Privacy mode uses generic names and disables account and project editing.
+The board groups Claude Desktop profile records by account ID across detected data directories. The account menu remembers your last choice. Terminal sessions without a profile appear under All Claude. Edit labels in **Settings → Accounts**. Privacy mode uses generic names and disables account and project editing.
 
-The header shows the last recorded five-hour usage for accounts in the current filter. Click for weekly values, recorded time and available reset countdowns. An asterisk means a sample is over 15 minutes old. A dash indicates missing or expired data. Claude desktop history contains percentages and can pause when the usage tray is closed. It does not consistently provide reset times. Codex limits come from token-count events in recent local transcripts. Reloading reads local files and does not request new samples from a provider.
+The header shows the last recorded five-hour usage for accounts in the current filter. Click for weekly values, recorded time and available reset countdowns. An asterisk means a sample is over 15 minutes old. A dash indicates missing or expired data. Limits for the account Claude Code is signed in to are read live, with reset times. Other Claude accounts use Claude Desktop's saved history, which contains percentages, can pause when the usage tray is closed and does not consistently provide reset times. Codex limits come from token-count events in recent local transcripts. Reloading reads local data again and does not force a new sample.
 
 Choose the refresh interval in Settings. Optional alerts for fresh samples crossing 75%, 90% or 100% require alerts to be enabled. Quiet hours apply. Click a token count for the recorded breakdown. Session details combine the main transcript and available agents. Claude cache reads and writes are separate. Codex cached input and reasoning are subsets of reported totals. Counts are not billing estimates or subscription percentages.
 
 
 ## Side tabs and chat links
 
-The sidebar uses shorter timestamps and session metadata on narrow screens. Use Settings to open the command palette or press ⌘K. The checkmark moves a reply into Done for the current browser until new activity arrives. Undo restores the previous state. It does not modify Claude files.
+The sidebar uses shorter timestamps and session metadata on narrow screens. Use Settings to open the command palette or press ⌘K (Ctrl K on Windows). The checkmark moves a reply into Done for the current browser until new activity arrives. Undo restores the previous state. It does not modify Claude files.
 
-On macOS, Open chat sends the session link to the running Claude process associated with the session account. Start the matching profile first. The local endpoint accepts same-origin POST requests for recognized Claude session IDs only. macOS may request Automation permission. Codex uses its normal app link.
+On macOS, Open chat sends the session link to the running Claude process associated with the session account. Start the matching profile first. The local endpoint accepts same-origin POST requests for recognized Claude session IDs only. macOS may request Automation permission. On Windows, Open chat uses the default app for `claude://` links. Codex uses its normal app link.
 
 
 ## Contributing
