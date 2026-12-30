@@ -179,4 +179,8 @@ On macOS, Open chat sends the session link to the running Claude process associa
 
 ## Contributing
 
-Pull requests are welcome. See [the contribution guide](CONTRIBUTING.md) for setup, testing and privacy checks. Only include fictional examples in public reports.
+Want a feature? Pull requests are welcome. See [the contribution guide](CONTRIBUTING.md) for setup, testing and privacy checks. Only include fictional examples in public reports.
+
+## License
+
+Session Board is open source under the [MIT License](LICENSE).
