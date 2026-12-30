@@ -2,7 +2,38 @@
 
 A local dashboard for Claude Code and Codex on macOS. See which sessions need a reply, follow agent activity, and read recent responses without switching apps.
 
-![Expandable sessions with fictional projects](sessions.png)
+[Quick start](#quick-start-on-macos) · [Codex](#inside-codex) · [Claude Code](#inside-claude-code) · [Keyboard shortcuts](#using-the-board)
+
+## Inside Codex
+
+Keep the board beside your conversation. In this example, **Review checkout copy** is waiting for an answer while **Build the project explorer** is still running. Open **Session details** beside **Audit keyboard navigation** to see the reply, the two agents’ token counts and the activity timeline.
+
+| Sessions in the Codex browser pane | Details for the selected session |
+| --- | --- |
+| ![Five fictional sessions in a 605-pixel-wide Codex browser pane with Filters collapsed](docs/codex-pane.jpg) | ![Session details in Codex showing a response, recorded tokens and the activity timeline](docs/codex-details.jpg) |
+
+After [starting the local service](#3-start-the-live-board), ask Codex to open the demo with this prompt.
+
+> Open http://127.0.0.1:47615/?demo in the in-app browser beside this chat.
+
+Collapse **Filters** to give the cards more space. Select the panel icon next to a pin to open details. Press Escape to return to the list.
+
+## Inside Claude Code
+
+Open **Side panel → Browser** in a Claude Code desktop session and enter `http://127.0.0.1:47615/?demo`. Choose **Expand** to give the board the full window. Select **Show session** to bring the conversation back alongside it.
+
+![Session Board in Claude Code’s expanded Browser tab with the address bar and Show session control visible](docs/claude-browser.jpg)
+
+With the skill installed, you can also use these commands.
+
+| Claude Code command | What opens |
+| --- | --- |
+| `/session-board demo` | The fictional examples pictured above |
+| `/session-board` | Sessions for the current project |
+| `/session-board all` | All visible projects |
+| `/session-board Atlas` | A project whose name matches Atlas, if present |
+
+Both apps display the same local board. To switch from fictional data to your own sessions, open `http://127.0.0.1:47615/?project=all` in either pane. The captures above show only the browser area, with private conversations and project sidebars out of view.
 
 ## What you can do
 
@@ -54,6 +85,8 @@ To update a managed installation, run `git pull --ff-only` and then `python3 ins
 Run `python3 install.py --uninstall` to remove an installation managed by this script. Logs, state files, browser preferences and original transcripts remain.
 
 ## Using the board
+
+![Expandable sessions with fictional projects](sessions.png)
 
 | Action | Control |
 | --- | --- |
