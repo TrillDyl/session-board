@@ -1,5 +1,6 @@
 """Local app profiles, recorded subscription windows and transcript counters."""
 import json
+import os
 from functools import lru_cache
 from pathlib import Path
 import providers
@@ -7,7 +8,10 @@ import transcripts
 import usage
 from platform_support import profile_roots
 
+# Claude Code's own settings, which name the account it is signed in to.
+CLI = (Path(os.environ['CLAUDE_CONFIG_DIR']).expanduser() if os.environ.get('CLAUDE_CONFIG_DIR') else Path.home())/'.claude.json'
 PARSED = {}     # path -> (its stamp, its contents), so an unchanged file is read once
+MAIN_NAME = 'Main'      # the standard Claude profile, when there are others
 
 
 def document(path):
@@ -44,9 +48,20 @@ def records():
     return list(found.values())
 
 
+def cli_account():
+    """The account Claude Code itself is signed in to, or {}."""
+    found = document(CLI).get('oauthAccount')
+    if not isinstance(found,dict) or not found.get('accountUuid') or usage.SIGNED_IN.get(usage.MAIN) == '':
+        return {}
+    return dict(id='claude-'+found['accountUuid'], org=found.get('organizationUuid'), email=found.get('emailAddress'))
+
+
+def live_usage(orgs):
+    return max((usage.LATEST[o] for o in orgs if o in usage.LATEST), key=lambda r:r['at'], default={})
+
+
 def claude_usage(profile, orgs):
-    saved = saved_usage(profile, orgs)
-    live = max((usage.LATEST[o] for o in orgs if o in usage.LATEST), key=lambda r:r['at'], default={})
+    saved, live = saved_usage(profile, orgs), live_usage(orgs)
     return live if live.get('at',0) > saved.get('at',0) else saved
 
 
@@ -103,17 +118,28 @@ def codex_metrics(path, stamp):
     return quota,tokens
 
 
-def accounts(recs, extra):
+def terminal_account(items):
+    """Whose terminal chats these are: Claude Code's account, else the only Claude one. None if unclear."""
+    claude = [a['id'] for a in items if a['app']=='Claude']
+    mine = cli_account().get('id')
+    return mine if mine in claude else claude[0] if len(claude)==1 else None
+
+
+def accounts(recs, extra, terminal=False):
+    """Every account in use here, Claude ones first. terminal: there are chats the Claude app has no record of."""
     items, orgs = {}, {}
     aliases = document(Path(__file__).with_name('accounts.local.json'))
     for r in recs:
         orgs.setdefault(r['account'],set()).add(r['org'])
+    cli = cli_account()
+    if cli and not orgs.get(cli['id']):
+        orgs[cli['id']] = {cli['org']}
     for profile in profiles():
         uid = document(profile/'config.json').get('lastKnownAccountUuid')
         if not uid:
             continue
         key = 'claude-'+uid
-        name = profile.name.removeprefix('Claude').strip('- ') or 'Personal'
+        name = profile.name.removeprefix('Claude').strip('- ') or MAIN_NAME
         mine = orgs.get(key,set())
         item = dict(id=key,name=name,app='Claude',**claude_usage(profile,mine),
                     **sign_in(profile,mine,aliases.get(key,'')))
@@ -121,7 +147,21 @@ def accounts(recs, extra):
         if key not in items or items[key].get('at',0) <= item.get('at',0):
             items[key] = item
     for key in orgs:
-        items.setdefault(key,dict(id=key,name='Profile '+key[7:13],app='Claude'))
+        if key not in items:
+            name = 'Claude Code' if key == cli.get('id') else 'Profile '+key[7:13]
+            items[key] = dict(id=key,name=name,app='Claude',**live_usage(orgs[key]))
+    if not items and (terminal or usage.SIGNED_IN.get(usage.MAIN)):
+        # Claude Code with an API key, or a version that does not name its account.
+        items['Claude'] = dict(id='Claude',name='Claude',app='Claude',**live_usage({usage.SIGNED_IN.get(usage.MAIN)}))
+    if len(items) == 1:         # nothing to tell it apart from
+        only = next(iter(items.values()))
+        if only['name'] in (MAIN_NAME,'Claude Code') or only['name'].startswith('Profile '):
+            only['name'] = 'Claude'
+    if not usage.executable():
+        for item in items.values():
+            item['noCli'] = True
+    if cli.get('email'):
+        items[cli['id']]['email'] = cli['email']
     for key,item in items.items():
         if key in aliases:
             item['email'] = aliases[key]
@@ -135,7 +175,8 @@ def accounts(recs, extra):
                     quota=data
             except OSError:
                 continue
-    if extra or providers.HOME.is_dir():
+    # The folder alone can be left over from another tool, so look for a chat or a sign-in.
+    if extra or (providers.HOME/'auth.json').is_file():
         items['Codex'] = dict(id='Codex',name='Codex',app='Codex',**quota)
     return list(items.values())
 

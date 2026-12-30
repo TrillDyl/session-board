@@ -37,7 +37,7 @@ Both apps display the same local board. To switch from fictional data to your ow
 
 ## What you can do
 
-- **Triage conversations** across Claude profiles and Codex projects. Filter by account, project, status or agent activity.
+- **Triage conversations** across Claude profiles and Codex projects. Hide accounts you don't want to see. Filter by account, project, status or agent activity.
 - **Investigate failures** even when the parent session finished successfully. A red badge counts outstanding agent failures. Acknowledge one or all, then use the Acknowledged filter to restore them.
 - **Follow progress** through expandable agent prompts, activity, output, token counts and a resizable session preview.
 - **Choose your workspace** with expandable sessions, board columns or a compact list. Collapse Filters to save room in a side tab. Press `/` to reopen search.
@@ -159,7 +159,9 @@ On macOS, if the page is unavailable, run `launchctl kickstart -k gui/$(id -u)/l
 
 Use **Settings → Project visibility** to uncheck a folder for All sessions. Select a profile in the dialog to hide folders for that account only. A global exclusion overrides individual account settings. Hidden folders remain in the project picker. New projects are visible by default. Preferences are stored in the current browser, and demo exclusions are independent.
 
-The board groups Claude Desktop profile records by account ID across detected data directories. The account menu remembers your last choice. Terminal sessions without a profile appear under All Claude. Edit labels in **Settings → Accounts**. Privacy mode uses generic names and disables account and project editing.
+**It fits what you have.** One Claude account, only Codex, only Claude Code in a terminal, or several of each all work with no setup. The board finds the accounts on this computer by itself. With a single account it leaves out the account menu and account labels, and they appear when a second account does. To name an account, set its email or take it off the board, open **Settings → Accounts**. Hiding an account removes its sessions, usage and alerts from this browser and deletes nothing.
+
+The board groups Claude Desktop profile records by account ID across detected data directories. The account menu remembers your last choice. Terminal sessions appear under the account Claude Code is signed in to, which the board reads from the account entry in Claude Code's own settings file (`.claude.json`). If that is unknown and there are several Claude accounts, they appear under All Claude. Privacy mode uses generic names and disables account and project editing.
 
 The header shows the last recorded five-hour usage for accounts in the current filter. Click for weekly values, recorded time and available reset countdowns. An asterisk means a sample is over 15 minutes old. A dash indicates missing or expired data. Limits for the account Claude Code is signed in to are read live, with reset times. Other Claude accounts use Claude Desktop's saved history until you turn on live usage for them. That history contains percentages, can pause when the usage tray is closed and does not consistently provide reset times. Codex limits come from token-count events in recent local transcripts. Reloading reads local data again and does not force a new sample.
 
