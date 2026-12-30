@@ -1,4 +1,5 @@
 """Send Claude's existing chat link to a running macOS profile."""
+import os
 import re
 import subprocess
 
@@ -47,13 +48,23 @@ def destination(sid):
         user = metrics.document(folder/'config.json').get('lastKnownAccountUuid')
         if not user or not re.fullmatch(r'[a-f0-9-]{36}',user):
             continue
-        for path in (metrics.SUPPORT).glob('Claude*/claude-code-sessions/'+user+'/*/'+sid+'.json'):
+        for path in (file for profile in metrics.profiles() for file in
+                     (profile/'claude-code-sessions'/user).glob('*/'+sid+'.json')):
             record=metrics.document(path)
             if record.get('sessionId')==sid and not record.get('isArchived'):
                 return folder
 
 
 def open_chat(sid):
+    if os.name == 'nt':
+        if not re.fullmatch(r'local_[a-f0-9-]{36}',sid) or not any(
+                r['sessionId']==sid and not r.get('isArchived') for r in metrics.records()):
+            return 'Session unavailable'
+        try:
+            os.startfile('claude://claude.ai/epitaxy/'+sid)
+        except OSError:
+            return 'Windows could not open the Claude app link. Check the default app for claude://.'
+        return ''
     folder=destination(sid)
     if not folder:
         return 'Profile unavailable'

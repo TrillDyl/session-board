@@ -17,3 +17,6 @@ backups/
 *.plist
 .session-board-install
 .venv/
+.board-running
+.board-stop
+*.lnk

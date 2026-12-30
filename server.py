@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Serves the session board on this Mac only (127.0.0.1).
+"""Serves the session board on this computer only (127.0.0.1).
 
 GET /             the board page (index.html beside this file)
 GET /status.json  the project's chats and their agents, built on each request
@@ -14,6 +14,8 @@ Started at login by ~/Library/LaunchAgents/local.session-board.plist.
 Usage: server.py --root <project folder> [--port 47615]
 """
 import argparse
+import ntpath
+from platform_support import in_project, project_name, project_path
 import glob
 import json
 import os
@@ -46,14 +48,10 @@ DETAIL = {}     # agent id -> its full record, from the last build that saw it
 
 def load_json(path):
     try:
-        with open(path) as f:
+        with open(path, encoding='utf-8-sig') as f:
             return json.load(f)
     except Exception:
         return None
-
-
-def in_project(cwd, root):
-    return bool(cwd) and (cwd == root or cwd.startswith(root.rstrip('/') + '/'))
 
 
 def hook_agents(hook, known):
@@ -99,7 +97,7 @@ def projects(recs):
     """Every folder that has had a chat, most recently used first."""
     found = {}
     for r in recs:
-        p = found.setdefault(r['cwd'], {'path': r['cwd'], 'name': os.path.basename(r['cwd'].rstrip('/')),
+        p = found.setdefault(project_path(r['cwd']), {'path': r['cwd'], 'name': project_name(r['cwd']),
                                         'chats': 0, 'working': 0, 'unread': 0, 'lastActivityAt': 0})
         edge = r.get('lastTurnEdgeAt') or r.get('lastActivityAt') or 0
         p['lastActivityAt'] = max(p['lastActivityAt'], edge)
@@ -120,6 +118,8 @@ def find_root(wanted):
         return ARGS.root
     if wanted.lower() == 'all':
         return '/'
+    if ntpath.splitdrive(wanted)[0] and ntpath.isabs(wanted):
+        return ntpath.normpath(wanted)
     if wanted.startswith('/'):
         return wanted.rstrip('/') or '/'
     key = re.sub(r'[^a-z0-9]', '', wanted.lower())
@@ -185,7 +185,7 @@ def build(root):
             'id': sid,
             'title': title,
             'cwd': r['cwd'], 'account': r['account'],
-            'project': os.path.basename(r['cwd'].rstrip('/')),
+            'project': project_name(r['cwd']),
             'status': status,
             'why': why,
             'startedAt': r.get('createdAt'),
@@ -211,7 +211,7 @@ def build(root):
             'id': sid,
             'title': title + ' (terminal)',
             'cwd': h.get('cwd'),
-            'project': os.path.basename((h.get('cwd') or '').rstrip('/')),
+            'project': project_name(h.get('cwd')),
             'status': status,
             'why': h.get('why'),
             'startedAt': h.get('startedAt'),
@@ -237,7 +237,7 @@ def build(root):
         title = (chat.first_prompt or 'Terminal chat') + ' (terminal)'
         running = any(a['status'] == 'working' for a in found)
         chats.append({
-            'id': sid, 'title': title, 'cwd': chat.cwd, 'project': os.path.basename(chat.cwd.rstrip('/')),
+            'id': sid, 'title': title, 'cwd': chat.cwd, 'project': project_name(chat.cwd),
             'status': 'working' if running else 'done',
             'why': 'agents' if running else None,
             'startedAt': min(a['startedAt'] for a in found), 'turnStartedAt': None, 'waitingSince': None,
@@ -263,13 +263,18 @@ def build(root):
         c['finishedAgents'] = count.get(c['id'], 0)
     DETAIL.update((a['id'], a) for a in agents)
 
+    folders_all = projects(recs + folders)
+    canonical = {project_path(p['path']):p['path'] for p in folders_all}
+    for c in chats:
+        c['cwd'] = canonical.get(project_path(c['cwd']),c['cwd'])
+    root = canonical.get(project_path(root), root)
     return {
         'version': 5,
         'accounts': metrics.accounts(recs,extra),
         'updatedAt': now,
         'root': root,
-        'project': os.path.basename(root.rstrip('/')) or 'All projects',
-        'projects': projects(recs + folders),
+        'project': project_name(root) or 'All projects',
+        'projects': folders_all,
         'chats': chats,
         'agents': [for_list(a) for a in running + finished],
         'error': warning,
@@ -359,9 +364,23 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--root', required=True)
     ap.add_argument('--port', type=int, default=47615)
+    ap.add_argument('--managed', action='store_true', help=argparse.SUPPRESS)
     ARGS = ap.parse_args()
     threading.Thread(target=warm_up, daemon=True).start()
-    ThreadingHTTPServer(('127.0.0.1', ARGS.port), Handler).serve_forever()
+    with ThreadingHTTPServer(('127.0.0.1', ARGS.port), Handler) as http:
+        if not ARGS.managed:
+            http.serve_forever()
+            return
+        from pathlib import Path
+        ready = Path(HERE)/'.board-running'
+        stop = Path(HERE)/'.board-stop'
+        http.timeout = 0.25
+        ready.write_text(str(os.getpid()))
+        try:
+            while not stop.exists():
+                http.handle_request()
+        finally:
+            ready.unlink(missing_ok=True)
 
 
 if __name__ == '__main__':

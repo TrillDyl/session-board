@@ -9,6 +9,7 @@ These files aren't an official interface, so an app update can change them.
 Files only grow, so each is read once and then only from where it left off.
 """
 import datetime
+from platform_support import process_alive
 import glob
 import json
 import os
@@ -342,9 +343,10 @@ def live_sessions():
     live = set()
     for p in glob.glob(os.path.join(CLAUDE, 'sessions', '*.json')):
         try:
-            with open(p) as f:
+            with open(p, encoding='utf-8-sig') as f:
                 r = json.load(f)
-            os.kill(int(r['pid']), 0)
+            if not process_alive(int(r['pid'])):
+                continue
             live.add(r['sessionId'])
         except Exception:
             pass
@@ -366,7 +368,7 @@ def chat_path(session_id):
 
 def recent_chats_with_agents(root, since_ms):
     """Transcripts under root touched since then that started subagents: {session id: path}."""
-    prefix = re.sub(r'[^A-Za-z0-9]', '-', root.rstrip('/'))
+    prefix = '' if os.name == 'nt' else re.sub(r'[^A-Za-z0-9]', '-', root.rstrip('/'))
     out = {}
     for p in glob.glob(os.path.join(PROJECTS, glob.escape(prefix) + '*', '*.jsonl')):
         try:
@@ -379,7 +381,7 @@ def recent_chats_with_agents(root, since_ms):
 
 def read_output(path):
     try:
-        with open(path, errors='replace') as f:
+        with open(path, encoding='utf-8', errors='replace') as f:
             return cap(f.read(MAX_TEXT * 4))
     except OSError:
         return ''
@@ -391,7 +393,7 @@ def agents_in(path, alive):
     out, spawners = [], {}
     for p in glob.glob(os.path.join(glob.escape(path[:-6]), 'subagents', 'agent-*.jsonl')):
         try:
-            with open(p[:-6] + '.meta.json') as f:
+            with open(p[:-6] + '.meta.json', encoding='utf-8-sig') as f:
                 meta = json.load(f)
         except Exception:
             meta = {}

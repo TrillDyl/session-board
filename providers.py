@@ -7,6 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import transcripts
+from platform_support import project_name
 
 HOME = Path(os.environ.get('CODEX_HOME', '~/.codex')).expanduser()
 SOURCES = {}
@@ -95,7 +96,7 @@ def codex(now):
             continue
         sid = 'codex-' + uid
         status, started, last = None, None, 0
-        if path and os.path.realpath(path).startswith(str((HOME/'sessions').resolve()) + os.sep):
+        if path and Path(path).resolve().is_relative_to((HOME/'sessions').resolve()):
             SOURCES[sid] = ('Codex',path)
             try:
                 modified = os.stat(path).st_mtime * 1000
@@ -111,7 +112,7 @@ def codex(now):
         status = status or 'done'
         active = started if status == 'working' else None
         records.append(dict(cwd=cwd,lastActivityAt=edge,lastFocusedAt=edge,turnOpenAt=active))
-        chats.append(dict(id=sid,provider='Codex',cwd=cwd,project=os.path.basename(cwd) or cwd,
+        chats.append(dict(id=sid,provider='Codex',cwd=cwd,project=project_name(cwd) or cwd,
                           title=transcripts.clip(title,150) or 'Codex session',status=status,
                           startedAt=created*1000,lastActivityAt=edge,turnStartedAt=active,
                           link='codex://threads/'+uid))

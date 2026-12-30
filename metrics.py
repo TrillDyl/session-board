@@ -5,7 +5,7 @@ from pathlib import Path
 import providers
 import transcripts
 
-SUPPORT = Path.home()/'Library/Application Support'
+from platform_support import profile_roots
 
 
 def document(path):
@@ -17,7 +17,7 @@ def document(path):
 
 
 def profiles():
-    return sorted(p for p in SUPPORT.glob('Claude*') if (p/'claude-code-sessions').is_dir())
+    return sorted(p for root in profile_roots() for p in root.glob('Claude*') if (p/'claude-code-sessions').is_dir())
 
 
 def records():
