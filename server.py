@@ -35,7 +35,8 @@ import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.join(HERE, 'state')
-# A hook state with no app record (a terminal chat) is shown this long after its last event.
+# A chat with no app record (a terminal chat) is shown this long after its last event,
+# or for as long as it stays open.
 TERMINAL_CHAT_TTL_MS = 12 * 3600 * 1000
 # The page gets this many finished agents per chat, newest first.
 MAX_FINISHED = 60
@@ -127,27 +128,77 @@ def find_root(wanted):
     if wanted.startswith('/'):
         return wanted.rstrip('/') or '/'
     key = re.sub(r'[^a-z0-9]', '', wanted.lower())
-    known = [(re.sub(r'[^a-z0-9]', '', p['name'].lower()), p['path']) for p in projects(records() + providers.codex(int(time.time()*1000))[1])]
+    known = [(re.sub(r'[^a-z0-9]', '', p['name'].lower()), p['path']) for p in all_projects()]
     return (next((path for name, path in known if name == key), None)
             or next((path for name, path in known if key and key in name), None))
 
 
-def build(root):
-    now = int(time.time() * 1000)
+def hook_states():
     hooks = {}
     for p in glob.glob(os.path.join(STATE_DIR, '*.json')):
         h = load_json(p)
         if h and h.get('sessionId'):
             hooks[h['sessionId']] = h
+    return hooks
 
+
+def app_ids(r):
+    """The transcripts a Claude app record stands for."""
+    return list(dict.fromkeys(i for i in (r.get('cliSessionId'), r.get('lastAssistantCliSessionId')) if i))
+
+
+def terminal_chats(recs, hooks, live, now):
+    """Chats known only from their transcript: no app record and no hook. (chat, path) for each."""
+    out = []
+    skip = {i for r in recs for i in app_ids(r)} | set(hooks)
+    for sid, path in transcripts.recent_chats(now - TERMINAL_CHAT_TTL_MS, live).items():
+        if sid in skip or not transcripts.by_hand(path):
+            continue
+        chat = transcripts.tail(transcripts.ChatFile, path)
+        if not chat.first_prompt or not chat.cwd:
+            continue        # opened, or cleared, and nothing asked yet
+        status, why, waiting_since, turn = 'done', None, None, None
+        if sid in live:
+            # Newer versions say what they are doing. For others go by the last turn.
+            says = live[sid].get('status')
+            if says == 'busy' or chat.turn_open and says in (None, 'waiting'):
+                status, turn = 'working', chat.turn_open or live[sid].get('statusUpdatedAt')
+                asked = max(chat.questions.values(), default=0)
+                if says == 'waiting' or asked:
+                    status, why = 'waiting', 'question' if asked else None
+                    waiting_since = asked or live[sid].get('statusUpdatedAt')
+        out.append(({
+            'id': sid, 'title': (chat.title or chat.auto_title or chat.first_prompt) + ' (terminal)',
+            'cwd': chat.cwd, 'project': project_name(chat.cwd), 'status': status, 'why': why,
+            'startedAt': chat.started, 'turnStartedAt': turn if status == 'working' else None,
+            'waitingSince': waiting_since, 'lastActivityAt': chat.last, 'link': None, 'parentId': None,
+        }, path))
+    return out
+
+
+def terminal_folders(terminal):
+    """These chats as records for projects(). The board can't tell if one was read, so none count as unread."""
+    return [dict(cwd=c['cwd'], lastActivityAt=c['lastActivityAt'], lastFocusedAt=c['lastActivityAt'],
+                 turnOpenAt=c['turnStartedAt']) for c, _ in terminal]
+
+
+def all_projects():
+    now, recs = int(time.time() * 1000), records()
+    terminal = terminal_chats(recs, hook_states(), transcripts.live_sessions(), now)
+    return projects(recs + providers.codex(now)[1] + terminal_folders(terminal))
+
+
+def build(root):
+    now = int(time.time() * 1000)
+    hooks = hook_states()
     live = transcripts.live_sessions()
     chats, agents, used = [], [], set()
     recs = records()
     for r in recs:
+        cli_ids = app_ids(r)
+        used.update(cli_ids)
         if not in_project(r['cwd'], root):
             continue
-        cli_ids = list(dict.fromkeys(i for i in (r.get('cliSessionId'), r.get('lastAssistantCliSessionId')) if i))
-        used.update(cli_ids)
         if r.get('isArchived'):
             continue
         hook = next((hooks[i] for i in cli_ids if i in hooks), None)
@@ -202,11 +253,13 @@ def build(root):
         add_agents(agents, found, sid, title, link)
 
     # Chats the app has no record of (a terminal session in this project).
-    terminal = transcripts.recent_chats_with_agents(root, now - TERMINAL_CHAT_TTL_MS)
     for sid, h in hooks.items():
         if sid in used or not in_project(h.get('cwd'), root):
             continue
         if h.get('status') == 'ended' or now - (h.get('updatedAt') or 0) > TERMINAL_CHAT_TTL_MS:
+            continue
+        path = transcripts.chat_path(sid)
+        if path and not transcripts.by_hand(path):
             continue
         st = h.get('status')
         status = {'working': 'working', 'waiting': 'waiting', 'failed': 'failed'}.get(st, 'done')
@@ -225,29 +278,21 @@ def build(root):
             'link': None,
             'parentId': None,
         })
-        path = terminal.pop(sid, None) or transcripts.chat_path(sid)
         providers.SOURCES[sid] = ('Claude',path)
         found = transcripts.agents_in(path, sid in live)[1] if path else []
         add_agents(agents, found + hook_agents(h, found), sid, title, None)
 
-    # Terminal chats in a project without the hook: known only from their transcript.
-    for sid, path in terminal.items():
-        if sid in used or sid in hooks:
+    terminal = terminal_chats(recs, hooks, live, now)
+    for c, path in terminal:
+        if not in_project(c['cwd'], root):
             continue
-        chat, found = transcripts.agents_in(path, sid in live)
-        if not found or not in_project(chat.cwd, root):
-            continue
+        sid = c['id']
         providers.SOURCES[sid] = ('Claude',path)
-        title = (chat.first_prompt or 'Terminal chat') + ' (terminal)'
-        running = any(a['status'] == 'working' for a in found)
-        chats.append({
-            'id': sid, 'title': title, 'cwd': chat.cwd, 'project': project_name(chat.cwd),
-            'status': 'working' if running else 'done',
-            'why': 'agents' if running else None,
-            'startedAt': min(a['startedAt'] for a in found), 'turnStartedAt': None, 'waitingSince': None,
-            'lastActivityAt': int(os.path.getmtime(path) * 1000), 'link': None, 'parentId': None,
-        })
-        add_agents(agents, found, sid, title, None)
+        found = transcripts.agents_in(path, sid in live)[1]
+        if c['status'] == 'done' and any(a['status'] == 'working' for a in found):
+            c.update(status='working', why='agents')
+        chats.append(c)
+        add_agents(agents, found, sid, c['title'], None)
 
     extra, folders, warning = providers.codex(now)
     for c in chats:
@@ -271,7 +316,7 @@ def build(root):
         c['finishedAgents'] = count.get(c['id'], 0)
     DETAIL.update((a['id'], a) for a in agents)
 
-    folders_all = projects(recs + folders)
+    folders_all = projects(recs + folders + terminal_folders(terminal))
     canonical = {project_path(p['path']):p['path'] for p in folders_all}
     for c in chats:
         c['cwd'] = canonical.get(project_path(c['cwd']),c['cwd'])
@@ -295,7 +340,7 @@ def board_json(project):
             del BOARDS[key]
         if project not in BOARDS:
             root = find_root(project)
-            board = build(root) if root else {'error': 'No project matches', 'projects': projects(records() + providers.codex(int(time.time()*1000))[1])}
+            board = build(root) if root else {'error': 'No project matches', 'projects': all_projects()}
             BOARDS[project] = time.monotonic(), json.dumps(board).encode()
         return BOARDS[project][1]
 

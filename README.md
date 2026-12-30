@@ -111,7 +111,7 @@ The installer copies the app to `~/.claude/session-board`, adds a Claude skill, 
 
 Open [all sessions](http://127.0.0.1:47615/?project=all) or try the [fictional demo](http://127.0.0.1:47615/?demo). In Claude, use `/session-board`, `/session-board all` or `/session-board demo`.
 
-The service detects standard Claude Desktop session records, Claude Code projects and Codex state files. Set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` before installation if using custom data directories. No hooks are registered automatically. Terminal-only Claude sessions without a hook are limited to recent chats with agents.
+The service detects standard Claude Desktop session records, Claude Code projects and Codex state files. Set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` before installation if using custom data directories. No hooks are registered automatically. Claude Code sessions you run in a terminal appear without one while they are open and for 12 hours after their last activity. Scripted `claude -p` runs are left out.
 
 ### Update or uninstall
 
