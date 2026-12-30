@@ -1,0 +1,22 @@
+# Contributing
+
+Fork this repository, create a branch from main, and open a pull request against TrillDyl/session-board. Describe the problem, your change and how you tested it. The project owner reviews changes before they merge.
+
+## Local preview
+
+For UI changes, serve the checkout on a temporary local port and open demo mode.
+
+```sh
+python3 -m http.server 8080 --bind 127.0.0.1
+```
+
+Visit [the sample board](http://127.0.0.1:8080/?demo) in a browser. Stop the server with Ctrl+C. Use a clean checkout with no private files. This static preview does not start the session reader.
+
+For backend changes, run `python3 server.py --root / --port 47619` and visit [the local test server](http://127.0.0.1:47619/?project=all). This reads real local app data. Use a separate test account or synthetic fixtures for shareable examples.
+
+## Before opening a PR
+
+- Check the three layouts at desktop and narrow sidebar widths. Try both themes, keyboard navigation, collapsed filters and the details panel.
+- Keep local session reads on the Mac. Explain any new file access, permissions, or dependencies.
+- Use only fictional data in tests, screenshots and reports. Never include real transcripts, session IDs, account details, local paths, logs, credentials or database files.
+- Review `git diff --cached` before committing. Changes after approval may need another review.

@@ -1,0 +1,368 @@
+#!/usr/bin/python3
+"""Serves the session board on this Mac only (127.0.0.1).
+
+GET /             the board page (index.html beside this file)
+GET /status.json  the project's chats and their agents, built on each request
+                  from the Claude app's session records, the transcripts
+                  (transcripts.py) and what hook.py recorded.
+GET /agent.json?id=  one agent in full: its prompt, steps and output.
+
+All three take ?project=: a folder path, a project's name (or part of it), or
+"all". Without it they show --root, so one server covers every project.
+
+Started at login by ~/Library/LaunchAgents/local.session-board.plist.
+Usage: server.py --root <project folder> [--port 47615]
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+import transcripts
+import providers
+import metrics
+import routing
+import subprocess
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATE_DIR = os.path.join(HERE, 'state')
+# A hook state with no app record (a terminal chat) is shown this long after its last event.
+TERMINAL_CHAT_TTL_MS = 12 * 3600 * 1000
+# The page gets this many finished agents per chat, newest first.
+MAX_FINISHED = 60
+# An agent reported by hand (hook.py) is one the transcripts already show if one of
+# those was started, or sent more work, this close to it.
+SAME_AGENT_MS = 90 * 1000
+
+ARGS = None
+LOCK = threading.Lock()
+DETAIL = {}     # agent id -> its full record, from the last build that saw it
+
+
+def load_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def in_project(cwd, root):
+    return bool(cwd) and (cwd == root or cwd.startswith(root.rstrip('/') + '/'))
+
+
+def hook_agents(hook, known):
+    """Agents only hook.py knows about: those whose transcript is missing or that have none."""
+    out = []
+    ids = {a['id'] for a in known}
+    begun = [t for a in known for t in [a['startedAt']] + [m['at'] for m in a['messages']]]
+    for aid, a in sorted((hook or {}).get('agents', {}).items(), key=lambda kv: kv[1].get('startedAt') or 0):
+        if aid in ids:
+            continue
+        start = a.get('startedAt') or 0
+        if any(abs(t - start) <= SAME_AGENT_MS for t in begun):
+            continue
+        out.append({
+            'id': aid, 'title': a.get('title') or a.get('type') or 'Subagent', 'type': a.get('type') or '',
+            'model': '', 'status': 'working' if a.get('status') == 'working' else 'done',
+            'startedAt': start, 'endedAt': a.get('endedAt'), 'lastActivityAt': a.get('endedAt') or start,
+            'toolCalls': None, 'current': '', 'lastStep': '', 'note': '', 'startedBy': None,
+            'messages': [], 'steps': [], 'output': a.get('summary') or '',
+        })
+    return out
+
+
+def add_agents(agents, found, owner_id, owner_title, link):
+    for a in found:
+        agents.append(dict(a, ownerId=owner_id, ownerTitle=owner_title, ownerLink=link))
+
+
+def for_list(a):
+    """What the list shows. The full text goes out only when a card is opened."""
+    out = {k: v for k, v in a.items() if k not in ('messages', 'steps', 'output', 'toolUseId')}
+    out['prompt'] = transcripts.clip(a['messages'][0]['text'], 200) if a['messages'] else ''
+    out['followUps'] = max(0, len(a['messages']) - 1)
+    out['stepCount'] = len(a['steps'])
+    out['outputPreview'] = transcripts.clip(a['output'], 240)
+    return out
+
+
+records = metrics.records
+
+
+def projects(recs):
+    """Every folder that has had a chat, most recently used first."""
+    found = {}
+    for r in recs:
+        p = found.setdefault(r['cwd'], {'path': r['cwd'], 'name': os.path.basename(r['cwd'].rstrip('/')),
+                                        'chats': 0, 'working': 0, 'unread': 0, 'lastActivityAt': 0})
+        edge = r.get('lastTurnEdgeAt') or r.get('lastActivityAt') or 0
+        p['lastActivityAt'] = max(p['lastActivityAt'], edge)
+        if r.get('isArchived'):
+            continue
+        p['chats'] += 1
+        if r.get('turnOpenAt'):
+            p['working'] += 1
+        elif (r.get('lastFocusedAt') or 0) < edge:
+            p['unread'] += 1
+    return sorted(found.values(), key=lambda p: -p['lastActivityAt'])
+
+
+def find_root(wanted):
+    """The folder ?project= means, or None if no project matches."""
+    wanted = (wanted or '').strip()
+    if not wanted:
+        return ARGS.root
+    if wanted.lower() == 'all':
+        return '/'
+    if wanted.startswith('/'):
+        return wanted.rstrip('/') or '/'
+    key = re.sub(r'[^a-z0-9]', '', wanted.lower())
+    known = [(re.sub(r'[^a-z0-9]', '', p['name'].lower()), p['path']) for p in projects(records() + providers.codex(int(time.time()*1000))[1])]
+    return (next((path for name, path in known if name == key), None)
+            or next((path for name, path in known if key and key in name), None))
+
+
+def build(root):
+    now = int(time.time() * 1000)
+    hooks = {}
+    for p in glob.glob(os.path.join(STATE_DIR, '*.json')):
+        h = load_json(p)
+        if h and h.get('sessionId'):
+            hooks[h['sessionId']] = h
+
+    live = transcripts.live_sessions()
+    chats, agents, used = [], [], set()
+    recs = records()
+    for r in recs:
+        if not in_project(r['cwd'], root):
+            continue
+        cli_ids = list(dict.fromkeys(i for i in (r.get('cliSessionId'), r.get('lastAssistantCliSessionId')) if i))
+        used.update(cli_ids)
+        if r.get('isArchived'):
+            continue
+        hook = next((hooks[i] for i in cli_ids if i in hooks), None)
+        found, asked = [], 0
+        source = None
+        for i in cli_ids:
+            path = transcripts.chat_path(i)
+            if path:
+                source = source or path
+                chat, theirs = transcripts.agents_in(path, i in live)
+                found += theirs
+                asked = max([asked] + list(chat.questions.values()))
+        found += hook_agents(hook, found)
+
+        turn_open = r.get('turnOpenAt')
+        edge = r.get('lastTurnEdgeAt') or r.get('lastActivityAt') or 0
+        waiting_since, why = None, None
+        if turn_open:
+            status = 'working'
+            if hook and hook.get('status') == 'waiting' and (hook.get('since') or 0) >= turn_open - 2000:
+                status, waiting_since, why = 'waiting', hook.get('since'), hook.get('why')
+            elif asked >= turn_open - 2000:
+                status, waiting_since, why = 'waiting', asked, 'question'
+        elif hook and hook.get('status') == 'failed' and (hook.get('since') or 0) >= edge - 5000:
+            status, why = 'failed', hook.get('why')
+        elif (r.get('lastFocusedAt') or 0) >= edge:
+            status = 'done'
+        else:
+            status = 'unread'
+        # The turn is over and read, but agents it left in the background are still going.
+        if status == 'done' and any(a['status'] == 'working' for a in found):
+            status, why = 'working', 'agents'
+
+        sid = r.get('sessionId')
+        providers.SOURCES[sid] = ('Claude',source)
+        title = r.get('title') or (hook or {}).get('title') or (hook or {}).get('firstPrompt') or 'Untitled chat'
+        link = 'claude://claude.ai/epitaxy/' + sid if sid else None
+        chats.append({
+            'id': sid,
+            'title': title,
+            'cwd': r['cwd'], 'account': r['account'],
+            'project': os.path.basename(r['cwd'].rstrip('/')),
+            'status': status,
+            'why': why,
+            'startedAt': r.get('createdAt'),
+            'turnStartedAt': turn_open,
+            'waitingSince': waiting_since,
+            'lastActivityAt': edge,
+            'link': link,
+            'parentId': None,
+        })
+        add_agents(agents, found, sid, title, link)
+
+    # Chats the app has no record of (a terminal session in this project).
+    terminal = transcripts.recent_chats_with_agents(root, now - TERMINAL_CHAT_TTL_MS)
+    for sid, h in hooks.items():
+        if sid in used or not in_project(h.get('cwd'), root):
+            continue
+        if h.get('status') == 'ended' or now - (h.get('updatedAt') or 0) > TERMINAL_CHAT_TTL_MS:
+            continue
+        st = h.get('status')
+        status = {'working': 'working', 'waiting': 'waiting', 'failed': 'failed'}.get(st, 'done')
+        title = h.get('title') or h.get('firstPrompt') or 'Terminal chat'
+        chats.append({
+            'id': sid,
+            'title': title + ' (terminal)',
+            'cwd': h.get('cwd'),
+            'project': os.path.basename((h.get('cwd') or '').rstrip('/')),
+            'status': status,
+            'why': h.get('why'),
+            'startedAt': h.get('startedAt'),
+            'turnStartedAt': h.get('since') if status == 'working' else None,
+            'waitingSince': h.get('since') if status == 'waiting' else None,
+            'lastActivityAt': h.get('since') or h.get('updatedAt') or 0,
+            'link': None,
+            'parentId': None,
+        })
+        path = terminal.pop(sid, None) or transcripts.chat_path(sid)
+        providers.SOURCES[sid] = ('Claude',path)
+        found = transcripts.agents_in(path, sid in live)[1] if path else []
+        add_agents(agents, found + hook_agents(h, found), sid, title, None)
+
+    # Terminal chats in a project without the hook: known only from their transcript.
+    for sid, path in terminal.items():
+        if sid in used or sid in hooks:
+            continue
+        chat, found = transcripts.agents_in(path, sid in live)
+        if not found or not in_project(chat.cwd, root):
+            continue
+        providers.SOURCES[sid] = ('Claude',path)
+        title = (chat.first_prompt or 'Terminal chat') + ' (terminal)'
+        running = any(a['status'] == 'working' for a in found)
+        chats.append({
+            'id': sid, 'title': title, 'cwd': chat.cwd, 'project': os.path.basename(chat.cwd.rstrip('/')),
+            'status': 'working' if running else 'done',
+            'why': 'agents' if running else None,
+            'startedAt': min(a['startedAt'] for a in found), 'turnStartedAt': None, 'waitingSince': None,
+            'lastActivityAt': int(os.path.getmtime(path) * 1000), 'link': None, 'parentId': None,
+        })
+        add_agents(agents, found, sid, title, None)
+
+    extra, folders, warning = providers.codex(now)
+    for c in chats:
+        c['provider'] = 'Claude'
+    chats.extend(c for c in extra if in_project(c['cwd'],root))
+    agents.sort(key=lambda a: a['lastActivityAt'], reverse=True)
+    running = sorted((a for a in agents if a['status'] == 'working'), key=lambda a: a['startedAt'])
+    finished, count = [], {}
+    for a in agents:
+        if a['status'] != 'working':
+            n = count[a['ownerId']] = count.get(a['ownerId'], 0) + 1
+            if n <= MAX_FINISHED or a['status'] == 'failed':
+                finished.append(a)
+    for c in chats:
+        if c['provider']=='Claude' or c['status']=='working':
+            c['tokens']=metrics.session_tokens(c['id'])
+        c['finishedAgents'] = count.get(c['id'], 0)
+    DETAIL.update((a['id'], a) for a in agents)
+
+    return {
+        'version': 5,
+        'accounts': metrics.accounts(recs,extra),
+        'updatedAt': now,
+        'root': root,
+        'project': os.path.basename(root.rstrip('/')) or 'All projects',
+        'projects': projects(recs + folders),
+        'chats': chats,
+        'agents': [for_list(a) for a in running + finished],
+        'error': warning,
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send(self, code, body, ctype):
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        # Accept only same-origin board requests for known Claude session IDs.
+        host = self.headers.get('Host','')
+        if (host not in ('127.0.0.1:'+str(ARGS.port),'localhost:'+str(ARGS.port))
+                or self.headers.get('Origin') != 'http://'+host
+                or self.headers.get('X-Session-Board') != 'open'
+                or self.path != '/open-chat' or self.headers.get('Content-Length') != '42'):
+            self.send(403,b'Invalid board request','text/plain')
+            return
+        sid=self.rfile.read(42).decode('ascii','replace')
+        try:
+            error=routing.open_chat(sid)
+        except (OSError,subprocess.SubprocessError):
+            error='Could not open this Claude profile. Check macOS Automation permissions.'
+        self.send(409 if error else 200,error.encode(),'text/plain')
+
+    def do_GET(self):
+        # Prompts and outputs are private: refuse a web page that points its own domain at this port.
+        if (self.headers.get('Host') or '').rsplit(':', 1)[0] not in ('127.0.0.1', 'localhost'):
+            self.send(403, b'forbidden', 'text/plain')
+            return
+        url = urlsplit(self.path)
+        path = url.path
+        query = {k: v[0] for k, v in parse_qs(url.query).items()}
+        if path in ('/', '/index.html'):
+            try:
+                with open(os.path.join(HERE, 'index.html'), 'rb') as f:
+                    self.send(200, f.read(), 'text/html; charset=utf-8')
+            except OSError:
+                self.send(500, b'index.html is missing', 'text/plain')
+        elif path == '/status.json':
+            try:
+                with LOCK:
+                    root = find_root(query.get('project'))
+                    board = build(root) if root else {'error': 'No project matches', 'projects': projects(records() + providers.codex(int(time.time()*1000))[1])}
+                body = json.dumps(board).encode()
+                self.send(200, body, 'application/json')
+            except Exception as err:
+                self.send(500, json.dumps({'error': str(err)}).encode(), 'application/json')
+        elif path == '/preview.json':
+            with LOCK:
+                data = providers.preview(query.get('id'))
+                data['tokens'] = metrics.session_tokens(query.get('id'))
+            self.send(200, json.dumps(data).encode(), 'application/json')
+        elif path == '/agent.json':
+            aid = query.get('id') or ''
+            with LOCK:
+                if aid not in DETAIL:
+                    build(find_root(query.get('project')) or ARGS.root)
+                a = DETAIL.get(aid)
+                body = json.dumps({k: a[k] for k in ('id', 'status', 'lastActivityAt', 'messages', 'steps', 'output')}
+                                  if a else {'error': 'no such agent'}).encode()
+            self.send(200 if a else 404, body, 'application/json')
+        else:
+            self.send(404, b'not found', 'text/plain')
+
+    def log_message(self, *args):
+        pass
+
+
+def warm_up():
+    """Read every open chat once, so the first page doesn't wait for it."""
+    try:
+        with LOCK:
+            build('/')
+    except Exception:
+        pass
+
+
+def main():
+    global ARGS
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--root', required=True)
+    ap.add_argument('--port', type=int, default=47615)
+    ARGS = ap.parse_args()
+    threading.Thread(target=warm_up, daemon=True).start()
+    ThreadingHTTPServer(('127.0.0.1', ARGS.port), Handler).serve_forever()
+
+
+if __name__ == '__main__':
+    main()
