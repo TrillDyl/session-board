@@ -4,7 +4,7 @@ Fork this repository, create a branch from main, and open a pull request against
 
 ## Local preview
 
-Use `py -3` in place of `python3` in Windows PowerShell. Run `python3 -m unittest -v` to exercise synthetic session fixtures. The Windows install test uses temporary configuration and startup directories and requires port 47615 to be free, so run `py -3 install.py --uninstall` first if the board is installed. Pull requests run the same tests on Windows and macOS with Python 3.9 and 3.13.
+Use `py -3` in place of `python3` in Windows PowerShell. Run `python3 -m unittest -v` to exercise synthetic session fixtures. The Windows install test uses temporary configuration and startup directories and requires port 47615 to be free, so run `py -3 install.py --uninstall` first if the board is installed. Run the tests on both Windows and macOS when a change affects either one.
 
 For UI changes, serve the checkout on a temporary local port and open demo mode.
 
