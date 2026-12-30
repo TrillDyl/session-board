@@ -59,6 +59,19 @@ def tag(text, name):
     return m.group(1).strip() if m else ''
 
 
+def prompt_text(text):
+    """What the person typed, or '' for a record that only looks like a prompt."""
+    text = re.sub(r'<system-reminder>.*?</system-reminder>', '', text, flags=re.S).strip()
+    if text.startswith('<command-message>'):    # a skill or custom command, which starts a turn
+        return (tag(text, 'command-name') + ' ' + tag(text, 'command-args')).strip()
+    if text.startswith('<bash-input>'):
+        return '! ' + tag(text, 'bash-input')
+    # A built-in command such as /clear, what one printed, or the app's own note.
+    if text.startswith(('<command-name>', '<local-command-', '<bash-std', '<task-notification>', '[Request interrupted by user')):
+        return ''
+    return text
+
+
 def describe(name, args):
     """A tool call as (what it is doing, the exact command, path or query)."""
     args = args if isinstance(args, dict) else {}
@@ -248,6 +261,9 @@ class ChatFile(Tail):
         self.ends = {}          # tool id -> {at, status, text}
         self.cli = {}           # tool id -> an agent run from the shell
         self.questions = {}     # tool id -> when it asked the user something, until answered
+        self.title = self.auto_title = ''   # the name the user gave it, and Claude's own
+        self.started = self.last = 0
+        self.turn_open = 0      # when the unfinished turn began, or 0
 
     def line(self, raw):
         if raw.startswith((b'{"type":"api-request', b'{"type":"call-started"')):
@@ -257,6 +273,9 @@ class ChatFile(Tail):
         else:
             wanted = (b'"usage"' in raw or b'<task-notification>' in raw or b'"name":"Agent"' in raw or b'"name":"Task"' in raw
                       or b'"name":"AskUserQuestion"' in raw
+                      or b'"type":"user"' in raw and b'"tool_result"' not in raw
+                      or b'[Request interrupted by user' in raw or b'"subtype":"turn_duration"' in raw
+                      or raw.startswith((b'{"type":"custom-title"', b'{"type":"ai-title"'))
                       or b'"run_in_background":true' in raw or any(i in raw for i in self.watch))
         if not wanted:
             return
@@ -269,6 +288,12 @@ class ChatFile(Tail):
             if x.get('operation') == 'enqueue':
                 self.notification(at, x.get('content'))
             return
+        if kind == 'custom-title':
+            self.title = clip(x.get('customTitle'), 100)
+        elif kind == 'ai-title':
+            self.auto_title = clip(x.get('aiTitle'), 100)
+        elif kind == 'system' and x.get('subtype') == 'turn_duration':
+            self.turn_open = 0
         if kind not in ('user', 'assistant'):
             return
         content = (x.get('message') or {}).get('content')
@@ -276,8 +301,18 @@ class ChatFile(Tail):
             text = text_of(content)
             if text.startswith('<task-notification>'):
                 self.notification(at, text)
-            elif text.strip() and not x.get('isMeta') and not self.first_prompt:
-                self.first_prompt = clip(text, 100)
+            elif not x.get('isMeta') and not x.get('isCompactSummary'):
+                typed = prompt_text(text)
+                self.first_prompt = self.first_prompt or clip(typed, 100)
+                if text.lstrip().startswith('[Request interrupted by user'):
+                    self.turn_open = 0
+                elif typed and not typed.startswith('! ') and not x.get('isSidechain'):
+                    self.turn_open = at
+        elif not x.get('isSidechain'):
+            going = x['message'].get('stop_reason') in (None, 'tool_use', 'pause_turn')
+            self.turn_open = (self.turn_open or at) if going else 0
+        self.started = self.started or at
+        self.last = max(self.last, at)
         for b in content if isinstance(content, list) else []:
             if b.get('type') == 'tool_use':
                 self.tool_use(b, at)
@@ -341,15 +376,15 @@ def tail(cls, path):
 
 
 def live_sessions():
-    """Session ids whose Claude Code process is running."""
-    live = set()
+    """Claude Code's own record of each session whose process is running, by session id."""
+    live = {}
     for p in glob.glob(os.path.join(CLAUDE, 'sessions', '*.json')):
         try:
             with open(p, encoding='utf-8-sig') as f:
                 r = json.load(f)
             if not process_alive(int(r['pid'])):
                 continue
-            live.add(r['sessionId'])
+            live[r['sessionId']] = r
         except Exception:
             pass
     return live
@@ -368,17 +403,50 @@ def chat_path(session_id):
     return _paths.get(session_id) if found else None
 
 
-def recent_chats_with_agents(root, since_ms):
-    """Transcripts under root touched since then that started subagents: {session id: path}."""
-    prefix = '' if os.name == 'nt' else re.sub(r'[^A-Za-z0-9]', '-', root.rstrip('/'))
-    out = {}
-    for p in glob.glob(os.path.join(PROJECTS, glob.escape(prefix) + '*', '*.jsonl')):
+def recent_chats(since_ms, live):
+    """Transcripts touched since then, and those still running: {session id: path}."""
+    found = {}
+    try:
+        folders = [e.path for e in os.scandir(PROJECTS) if e.is_dir()]
+    except OSError:
+        return {}
+    for folder in folders:
         try:
-            if os.path.getmtime(p) * 1000 >= since_ms and os.path.isdir(os.path.join(p[:-6], 'subagents')):
-                out[os.path.basename(p)[:-6]] = p
+            files = [(e.name[:-6], e.path, e.stat().st_mtime) for e in os.scandir(folder) if e.name.endswith('.jsonl')]
         except OSError:
-            pass
-    return out
+            continue    # removed while reading
+        for sid, path, touched in files:
+            if (touched * 1000 >= since_ms or sid in live) and touched > found.get(sid, ('', 0))[1]:
+                found[sid] = path, touched
+    return {sid: path for sid, (path, _) in found.items()}
+
+
+# What started the session, which Claude Code writes on most lines of its transcript.
+ENTRYPOINT = re.compile(rb'"entrypoint":"([\w-]+)"')
+BY_HAND = {b'cli', b'claude-vscode'}
+_by_hand = {}   # path -> (size when read, or None once settled; the answer)
+
+
+def by_hand(path):
+    """Whether someone runs this chat in a terminal or editor, not `claude -p`, an SDK or the desktop app.
+
+    Reads only the start and the end, so a long transcript to leave out costs little.
+    """
+    try:
+        size = os.path.getsize(path)
+        known = _by_hand.get(path)
+        if known and known[0] in (None, size):
+            return known[1]
+        with open(path, 'rb') as f:
+            first = next((m.group(1) for m in map(ENTRYPOINT.search, f) if m), None)
+            f.seek(max(0, size - 65536))
+            last = ENTRYPOINT.findall(f.read())[-1:]
+    except OSError:
+        return False
+    # An older Claude Code doesn't say. A chat can also move, such as `claude -p --resume`.
+    answer = first is None or not BY_HAND.isdisjoint([first] + last)
+    _by_hand[path] = (None if first and answer else size), answer
+    return answer
 
 
 def read_output(path):
