@@ -252,6 +252,10 @@ def build(root):
     extra, folders, warning = providers.codex(now)
     for c in chats:
         c['provider'] = 'Claude'
+    accounts = metrics.accounts(recs, extra, terminal=any('account' not in c for c in chats))
+    owner = metrics.terminal_account(accounts)
+    for c in chats:
+        c.setdefault('account', owner)
     chats.extend(c for c in extra if in_project(c['cwd'],root))
     agents.sort(key=lambda a: a['lastActivityAt'], reverse=True)
     running = sorted((a for a in agents if a['status'] == 'working'), key=lambda a: a['startedAt'])
@@ -274,7 +278,7 @@ def build(root):
     root = canonical.get(project_path(root), root)
     return {
         'version': 5,
-        'accounts': metrics.accounts(recs,extra),
+        'accounts': accounts,
         'updatedAt': now,
         'root': root,
         'project': project_name(root) or 'All projects',

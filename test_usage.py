@@ -19,7 +19,8 @@ class Logins(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        for name, value in (('LOGINS', folder.name), ('LATEST', {}), ('SIGNED_IN', {})):
+        for name, value in (('LOGINS', folder.name), ('LATEST', {}), ('SIGNED_IN', {}),
+                            ('executable', lambda: 'claude')):
             patch = mock.patch.object(usage, name, value)
             patch.start()
             self.addCleanup(patch.stop)

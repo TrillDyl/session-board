@@ -24,6 +24,8 @@ SIGNED_OUT = 20     # seconds between looks at a login nobody has finished
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOGINS = os.path.join(HERE, 'logins')
+PLACES = (['~/.local/bin', '~/AppData/Roaming/npm'] if os.name == 'nt' else
+          ['~/.local/bin', '~/.claude/local', '/opt/homebrew/bin', '/usr/local/bin'])
 MAIN = ''           # the sign-in Claude Code itself uses
 LINE = re.compile(r'^Current (?:session|week \(([^)]+)\)): (\d+(?:\.\d+)?)% used(?: · resets (.+?) \(([^)]+)\))?\s*$', re.M)
 WHEN = re.compile(r'^(?:([A-Z][a-z]{2}) (\d{1,2})(?:, (\d{4}))? at )?(\d{1,2})(?::(\d{2}))?(am|pm)$')
@@ -86,9 +88,23 @@ def sign_in_command(login, email=''):
                     ['claude', 'auth', 'login'] + (['--email', email] if email else []))
 
 
+def search_path():
+    """PATH plus the usual install folders, which a service started at login does not get."""
+    return os.pathsep.join([os.environ.get('PATH') or os.defpath] + [os.path.expanduser(p) for p in PLACES])
+
+
+def executable():
+    """Where Claude Code is installed, or None."""
+    return shutil.which('claude', path=search_path())
+
+
 def run(login, *args, check=True):
-    exe = shutil.which('claude') or os.path.expanduser('~/.local/bin/claude' + ('.exe' if os.name == 'nt' else ''))
-    env = dict(os.environ, CLAUDE_CONFIG_DIR=os.path.join(LOGINS, login)) if login else None
+    exe = executable()
+    if not exe:
+        raise FileNotFoundError('Claude Code is not installed')
+    env = dict(os.environ, PATH=search_path())      # an npm install also has to find node
+    if login:
+        env['CLAUDE_CONFIG_DIR'] = os.path.join(LOGINS, login)
     done = subprocess.run([exe, *args], cwd=HERE, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, timeout=45, check=check,
                           creationflags=NO_WINDOW)

@@ -302,6 +302,7 @@ main {container-type:inline-size}
 .tokenBox .optionRow{color:var(--muted);margin:5px 4px}
 .tokenLink{color:var(--work);font-size:12px;padding:1px 4px;background:none;border:none}
 .avatar{position:relative}
+.solo .avatar:after{display:none}
 .avatar:after{content:'';position:absolute;right:-2px;bottom:-2px;background:var(--account);width:7px;height:7px;border-radius:50%;border:1.5px solid var(--card)}
 #provider{max-width:175px}
 @container(max-width:920px){
@@ -435,7 +436,7 @@ button.row .sessionTitle .title{flex:0 1 auto;min-width:0}
   </div>
   <div class="bar" id="filterBar">
     <label class="search"><svg viewBox="0 0 20 20"><circle cx="8" cy="8" r="5.5"/><path d="m12 12 5 5"/></svg><input id="search" type="search" aria-label="Search sessions and agents" placeholder="Search sessions and agents"></label>
-    <select id="provider" aria-label="Filter by app or account"><option value="">All apps</option><option>Claude</option><option>Codex</option></select>
+    <select id="provider" aria-label="Filter by app or account" hidden><option value="">All accounts</option></select>
     <select id="status" aria-label="Filter by status"><option value="">All statuses</option><option value="waiting">Needs answer</option><option value="working">Working</option><option value="unread">Your turn</option><option value="failed">Failed</option><option value="ack">Acknowledged</option><option value="done">Done</option></select>
     <select id="agentFilter" aria-label="Filter by agents"><option value="">All sessions</option><option value="any">With agents</option><option value="running">Running agents</option><option value="none">No agents</option></select>
     <div id="views" role="group" aria-label="Layout">
@@ -761,7 +762,7 @@ function chatCard(c, agents, now) {
   badge(k.avatar,c.project);
   const acct=profile(accountOf(c));
   k.avatar.style.setProperty('--account',acct?color(acct):'var(--muted)');
-  k.avatar.title+=' · '+label(acct);
+  if(accounts.length>1)k.avatar.title+=' · '+(acct?source(acct):c.provider);
   k.pin.title=pins.has(c.id)?'Unpin session':'Pin session';
   k.pin.setAttribute('aria-label',k.pin.title);
   k.pin.setAttribute('aria-pressed',pins.has(c.id));
@@ -806,7 +807,7 @@ function chatCard(c, agents, now) {
   k.pill.title = LABEL[c.status] + ' · ' + new Date(c.lastActivityAt).toLocaleString();
   const narrow=window.innerWidth<=640 || view==='board';
   setText(k.facts, [
-    narrow&&acct?label(acct):acct?.app==='Claude'?'Claude · '+label(acct):c.provider, (!narrow||lastBoard.root==='/')&&(c.project || lastBoard.project),
+    accounts.length>1&&(!acct?c.provider:narrow?label(acct):source(acct)), (!narrow||lastBoard.root==='/')&&(c.project || lastBoard.project),
     c.startedAt && dur((done || key === 'failed' || key === 'turn' ? c.lastActivityAt : now) - c.startedAt) + (narrow?'':' duration'),
     !narrow && 'Active ' + new Date(c.lastActivityAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}),
     failedView && LABEL[c.status],
@@ -906,7 +907,7 @@ function render(b) {
   }
   empty.hidden = !!matches.length;
   const excluded=b.root==='/'&&Object.values(exclusions).some(paths=>paths.length);
-  empty.querySelector('strong').textContent = b.chats.length||accountFilter?'No matching sessions':excluded?'No visible sessions. Check Project visibility in Settings.':'No sessions yet';
+  empty.querySelector('strong').textContent = b.chats.length||accountFilter?'No matching sessions':!everyone.length?'No Claude or Codex account found yet. Sign in to either app and start a session, or try the demo in Settings.':!accounts.length?'Every account is hidden. Choose which to show in Settings → Accounts.':excluded?'No visible sessions. Check Project visibility in Settings.':'No sessions yet';
   empty.querySelector('button').hidden = !b.chats.length&&!accountFilter;
   const chatGroup = (status, heading) => {
     const list = matches.filter(c => status==='pinned'?pins.has(c.id):!pins.has(c.id) && c.status === status)
@@ -1220,7 +1221,7 @@ async function updateDrawer(c) {
   if(selectedKey===key)return;
   selectedKey=key;
   get('subject').textContent=c.title;
-  get('byline').textContent=[c.provider,c.project,LABEL[c.status]].filter(Boolean).join(' · ');
+  get('byline').textContent=[accounts.length>1&&c.provider,c.project,LABEL[c.status]].filter(Boolean).join(' · ');
   const response=get('response');
   get('sessionTokens').replaceChildren();
   response.textContent='Loading…';get('timeline').replaceChildren();
@@ -1263,7 +1264,7 @@ function choices() {
     items.push(['All projects',()=>location.search='?project=all','Project']);
     for(const p of lastBoard?.projects||[])items.push([p.name,()=>location.search='?project='+encodeURIComponent(p.path),'Project']);
   }
-  if(!privateMode.checked)for(const c of lastBoard?.chats||[])items.push([c.title,()=>inspect(c),c.provider+' · '+c.project]);
+  if(!privateMode.checked)for(const c of lastBoard?.chats||[])items.push([c.title,()=>inspect(c),[accounts.length>1&&c.provider,c.project].filter(Boolean).join(' · ')]);
   const matches=items.filter(([name,fn,group])=>(name+' '+group).toLowerCase().includes(q));
   cursor=0;
   get('results').replaceChildren(...matches.map(([name,fn,group],i)=>{
@@ -1371,29 +1372,44 @@ async function openChat(c){
 }
 
 let aliases=saved('aliases',{}), exclusions=saved('excluded',{}), accountFilter=saved('account','');
-let accounts=[], menuKey='', lastSample={}, activeQuota=null;
+let hiddenAccounts=saved('hiddenAccounts',[]);
+// everyone is each account found on this computer. accounts leaves out the ones hidden in Settings.
+let everyone=[], accounts=[], menuKey='', lastSample={}, activeQuota=null;
 const modal=get('options'), panel=get('optionBody');
 const accountOf=c=>c.account||c.provider;
 const profile=id=>accounts.find(a=>a.id===id);
 function label(a){
   if(!a)return 'Claude';
-  if(privateMode.checked)return a.app==='Codex'?'Codex':'Claude '+(accounts.indexOf(a)+1);
+  if(privateMode.checked){
+    const same=accounts.filter(b=>b.app===a.app);
+    return same.length>1?a.app+' '+(same.indexOf(a)+1):a.app;
+  }
   return aliases[a.id]?.name||a.name;
 }
+function source(a){return label(a)===a.app?a.app:a.app+' · '+label(a)}
 function address(a){return privateMode.checked?'':aliases[a.id]?.email??a.email??''}
-function color(a){return a?.app==='Codex'?'#22ad82':accounts.indexOf(a)%2===1?'#598aea':'#e48952'}
+function color(a){
+  if(a.app==='Codex')return '#22ad82';
+  return ['#e48952','#598aea','#c061a8','#4aa3b5'][everyone.filter(b=>b.app===a.app).indexOf(a)%4];
+}
 function accepts(a){return !accountFilter||accountFilter===a.app||accountFilter===a.id}
 function accountMenu(){
   const key=JSON.stringify(accounts.map(a=>[a.id,label(a),address(a)]));
   if(menuKey!==key){
     menuKey=key;
-    provider.replaceChildren(el('option',{value:'',text:'All accounts'}),el('option',{value:'Claude',text:'All Claude'}));
+    const count=app=>accounts.filter(a=>a.app===app).length;
+    provider.hidden=accounts.length<2;
+    provider.replaceChildren(el('option',{value:'',text:'All accounts'}));
+    if(count('Claude')>1)provider.append(el('option',{value:'Claude',text:'All Claude'}));
     for(const a of accounts){
-      const option=el('option',{value:a.id,text:a.app==='Codex'?'Codex':'Claude · '+label(a)});
+      // The only account of an app stands for the whole app.
+      const value=count(a.app)>1?a.id:a.app;
+      if(accountFilter===a.id)accountFilter=value;
+      const option=el('option',{value,text:source(a)});
       option.title=address(a);
       provider.append(option);
     }
-    if(![...provider.options].some(o=>o.value===accountFilter))accountFilter='';
+    if(provider.hidden||![...provider.options].some(o=>o.value===accountFilter))accountFilter='';
   }
   provider.value=accountFilter;
   get('projectsBtn').disabled=get('accountsBtn').disabled=privateMode.checked;
@@ -1402,10 +1418,14 @@ function accountChange(){
   accountFilter=provider.value; save('account',accountFilter); prefs();
 }
 function scoped(b){
-  accounts=b.accounts||[];
+  everyone=b.accounts||[];
+  accounts=everyone.filter(a=>!hiddenAccounts.includes(a.id));
+  document.body.classList.toggle('solo',accounts.length<2);
   accountMenu();
+  const off=app=>everyone.some(a=>a.app===app)&&!accounts.some(a=>a.app===app);
   const chats=b.chats.filter(c=>{
     const id=accountOf(c);
+    if(hiddenAccounts.includes(id)||off(c.provider))return false;
     if(accountFilter && accountFilter!==c.provider && accountFilter!==id)return false;
     return b.root!=='/'||![...(exclusions.all||[]),...(exclusions[id]||[])].includes(c.cwd);
   });
@@ -1415,7 +1435,7 @@ function scoped(b){
       chats[i]={...c,status:'done',boardRead:true};
   }
   const ids=new Set(chats.map(c=>c.id));
-  return {...b,chats,agents:b.agents.filter(a=>ids.has(a.ownerId)).map(a=>isAcknowledged(a)?{...a,acknowledged:true}:a)};
+  return {...b,error:off('Codex')&&b.error?.startsWith('Codex')?null:b.error,chats,agents:b.agents.filter(a=>ids.has(a.ownerId)).map(a=>isAcknowledged(a)?{...a,acknowledged:true}:a)};
 }
 function openOptions(title,...nodes){
   settings.open=false;get('optionTitle').textContent=title;
@@ -1424,24 +1444,38 @@ function openOptions(title,...nodes){
 modal.onclick=e=>{if(e.target===modal || e.target===get('dismiss'))modal.close()};
 modal.onclose=()=>{activeQuota=null;panel.replaceChildren()};
 get('accountsBtn').onclick=()=>{
-  const fields=accounts.map(a=>{
+  if(!everyone.length)return openOptions('Accounts',el('p',{text:'No Claude or Codex account found on this computer yet. Accounts appear here by themselves after you sign in to either app and start a session.'}));
+  const fields=everyone.map(a=>{
     const name=el('input',{value:label(a),maxlength:32,'aria-label':'Display name'});
     const email=el('input',{value:address(a),type:'email',placeholder:'Email (optional)','aria-label':'Email'});
-    return {a,name,email,node:el('div',{class:'accountEdit'},el('strong',{text:a.app+' · '+a.name}),name,email)};
+    const show=el('input',{type:'checkbox'});
+    show.checked=!hiddenAccounts.includes(a.id);
+    show.onchange=()=>fields[0].show.setCustomValidity('');
+    const title=el('strong',{text:a.name===a.app?a.app:a.app+' · '+a.name});
+    return {a,name,email,show,node:el('div',{class:'accountEdit'},everyone.length>1?el('div',{class:'optionRow'},title,el('label',{},show,' Show')):title,name,email)};
   });
   const apply=el('button',{text:'Save changes',class:'apply'});
   apply.onclick=()=>{
     if(fields.some(f=>!f.email.reportValidity()))return;
-    for(const {a,name,email} of fields)aliases[a.id]={name:name.value.trim()||a.name,email:email.value.trim()};
-    save('aliases',aliases);modal.close();prefs();
+    if(!fields.some(f=>f.show.checked)){
+      fields[0].show.setCustomValidity('Keep at least one account on the board.');
+      fields[0].show.reportValidity();return;
+    }
+    // Store only what differs, so a detected name can still change when another account appears.
+    const changed=(text,found)=>text===(found||'')?undefined:text;
+    for(const {a,name,email} of fields)aliases[a.id]={name:changed(name.value.trim()||a.name,a.name),email:changed(email.value.trim(),a.email)};
+    const found=everyone.map(a=>a.id);
+    hiddenAccounts=[...hiddenAccounts.filter(id=>!found.includes(id)),...fields.filter(f=>!f.show.checked).map(f=>f.a.id)];
+    save('aliases',aliases);save('hiddenAccounts',hiddenAccounts);modal.close();prefs();
   };
-  openOptions('Accounts',el('p',{text:'Edit display names and emails for this browser. Sessions stay linked to the detected app profile.'}),...fields.map(f=>f.node),apply);
+  openOptions('Accounts',el('p',{text:(everyone.length>1?'Choose the accounts you want on the board. Hiding one removes its sessions, usage and alerts.':'More accounts appear here by themselves when you use them on this computer.')+' Names and emails are saved in this browser.'}),...fields.map(f=>f.node),apply);
 };
 get('projectsBtn').onclick=()=>{
   const projects=new Map((rawBoard.projects||[]).map(p=>[p.path,p.name]));
   for(const c of rawBoard.chats)if(c.cwd)projects.set(c.cwd,c.project);
   const list=el('div',{id:'projectList'}), search=el('input',{type:'search',placeholder:'Search projects','aria-label':'Search projects'});
   const scope=el('select',{'aria-label':'Visibility scope'},el('option',{value:'all',text:'All accounts'}),...accounts.map(a=>el('option',{value:a.id,text:label(a)})));
+  scope.hidden=accounts.length<2;
   const count=el('small'), hidden=el('input',{type:'checkbox'}), show=el('button',{text:'Select all'});
   const sorted=[...projects].sort((a,b)=>a[1].localeCompare(b[1]));
   const change=set=>{exclusions[scope.value]=[...set];save('excluded',exclusions);prefs();draw()};
@@ -1540,7 +1574,8 @@ function quotaPanel(a){
       el('small',{text:(a.wrongLogin?'Run this again in '+shell+' and pick '+label(a)+' in the browser.':'Run this once in '+shell+' and pick '+label(a)+' in the browser.')
         +' It is a separate sign-in, so your usual Claude Code account stays as it is. Usage appears here in a minute or two and uses no tokens.'}));
     nodes.push(privateMode.checked?el('small',{text:'Turn off Privacy mode to see the command.'}):textBlock(a.connect));
-  }else if(!demo&&a.app==='Claude'&&!a.live)nodes.push(el('small',{text:'Waiting for a live reading. This is the last sample the Claude app saved.'}));
+  }else if(!demo&&a.app==='Claude'&&!a.live)nodes.push(el('small',{text:a.noCli?'For live limits, install Claude Code on this computer and sign in.'+(a.at?' This is the last sample the Claude app saved.':'')
+    :'Waiting for a live reading.'+(a.at?' This is the last sample the Claude app saved.':' Claude Code has to be signed in with a Claude plan.')}));
   if(!demo)nodes.push(el('button',{text:'Reload local data',id:'reloadQuota'}));
   panel.replaceChildren(...nodes);
   if(get('reloadQuota'))get('reloadQuota').onclick=()=>load();
@@ -1566,8 +1601,8 @@ window.addEventListener('storage',e=>{
   if(e.key===namespace+'acknowledgments'){acknowledgments=saved('acknowledgments',{});prefs()}
   if(e.key==='sb-filters-hidden')showFilters(e.newValue!=='true');
   if(e.key===namespace+'readThrough'){readThrough=saved('readThrough',{});prefs()}
-  if(e.key===namespace+'excluded'||e.key===namespace+'aliases'){
-    aliases=saved('aliases',{});exclusions=saved('excluded',{});prefs();
+  if([namespace+'excluded',namespace+'aliases',namespace+'hiddenAccounts'].includes(e.key)){
+    hiddenAccounts=saved('hiddenAccounts',[]);aliases=saved('aliases',{});exclusions=saved('excluded',{});prefs();
   }
 });
 

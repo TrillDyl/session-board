@@ -75,7 +75,8 @@ class PlatformTests(unittest.TestCase):
 
     def test_usage_command(self):
         done = subprocess.CompletedProcess([], 0, stdout=b'{"orgId":"demo"}')
-        with patch.object(usage.subprocess,'run',return_value=done) as run:
+        with patch.object(usage.subprocess,'run',return_value=done) as run, \
+             patch.object(usage,'executable',return_value='claude'):
             self.assertEqual(usage.run(usage.MAIN,'auth','status'), {'orgId':'demo'})
         self.assertEqual(run.call_args.kwargs['creationflags'], 0x08000000 if os.name=='nt' else 0)
 
@@ -89,7 +90,7 @@ class PlatformTests(unittest.TestCase):
                     samples=[dict(t=at,org='org',u=dict(fh=at/100))])))
             roots = [Path(root)/'Packaged', Path(root)/'Standard']
             with patch.object(metrics,'profile_roots',return_value=roots), \
-                 patch.object(providers,'HOME',Path(root)/'none'):
+                 patch.object(metrics,'CLI',Path(root)/'none'),patch.object(providers,'HOME',Path(root)/'none'):
                 found = metrics.accounts([dict(account='claude-user',org='org')], [])
             self.assertEqual([a['at'] for a in found], [2000])
 
@@ -122,7 +123,8 @@ class PlatformTests(unittest.TestCase):
             db.close()
             with patch.object(metrics,'profile_roots',return_value=[base]), \
                  patch.object(providers,'HOME',base),patch.object(transcripts,'CLAUDE',str(base)), \
-                 patch.object(transcripts,'PROJECTS',str(base/'projects')),patch.object(server,'STATE_DIR',str(base/'state')):
+                 patch.object(transcripts,'PROJECTS',str(base/'projects')),patch.object(server,'STATE_DIR',str(base/'state')), \
+                 patch.object(metrics,'CLI',base/'none'):
                 b=server.build('C:/example/café')
                 self.assertEqual(len(b['projects']),1)
                 self.assertEqual({c['provider'] for c in b['chats']},{'Claude','Codex'})
