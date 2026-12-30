@@ -1,6 +1,8 @@
 """Platform differences for local session discovery."""
 import ntpath
 import os
+import re
+import shlex
 from pathlib import Path
 
 
@@ -42,6 +44,17 @@ def profile_roots():
     roaming = Path(os.environ.get('APPDATA', Path.home()/'AppData/Roaming'))
     local = Path(os.environ.get('LOCALAPPDATA', Path.home()/'AppData/Local'))
     return [roaming, *(local/'Packages').glob('Claude*/LocalCache/Roaming')]
+
+
+def with_env(name, value, command, windows=os.name == 'nt'):
+    """A line to paste in Terminal or PowerShell that runs command with one variable set."""
+    if not windows:
+        return name + '=' + shlex.quote(value) + ' ' + ' '.join(map(shlex.quote, command))
+    def quote(text):        # PowerShell also ends a string at a curly quote
+        return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r'\1\1', text) + "'"
+    line = ' '.join(c if re.fullmatch(r'[A-Za-z][\w-]*|--[a-z-]+', c) else quote(c) for c in command)
+    # PowerShell has no one-command variable, so put the old value back afterwards.
+    return '$old=$env:%s; $env:%s=%s; %s; $env:%s=$old' % (name, name, quote(value), line, name)
 
 
 def hold(path):

@@ -50,6 +50,14 @@ def claude_usage(profile, orgs):
     return live if live.get('at',0) > saved.get('at',0) else saved
 
 
+def sign_in(profile, orgs, email):
+    """The command that gives this profile live usage, if none of the sign-ins cover it."""
+    held = dict(usage.SIGNED_IN)
+    if not orgs or usage.MAIN not in held or orgs & {held[n] for n in usage.logins() if n in held}:
+        return {}
+    return dict(connect=usage.sign_in_command(profile.name, email), wrongLogin=bool(held.get(profile.name)))
+
+
 def saved_usage(profile, orgs):
     samples = document(profile/'plan-usage-history.json').get('samples') or []
     sample = max((s for s in samples if isinstance(s,dict) and s.get('org') in orgs
@@ -106,7 +114,9 @@ def accounts(recs, extra):
             continue
         key = 'claude-'+uid
         name = profile.name.removeprefix('Claude').strip('- ') or 'Personal'
-        item = dict(id=key,name=name,app='Claude',**claude_usage(profile,orgs.get(key,set())))
+        mine = orgs.get(key,set())
+        item = dict(id=key,name=name,app='Claude',**claude_usage(profile,mine),
+                    **sign_in(profile,mine,aliases.get(key,'')))
         # Windows can hold a standard and a packaged copy of one account: keep the newer sample.
         if key not in items or items[key].get('at',0) <= item.get('at',0):
             items[key] = item
