@@ -1533,6 +1533,7 @@ function meter(n,a){
   bar.firstChild.style.background=n>=100?'var(--fail)':n>=90?'#ef802f':n>=70?'#daa126':color(a);
   return bar;
 }
+function nextReading(a){return a.app==='Codex'?'A new number appears after your next Codex message.':'A new number appears with the next reading.'}
 function usageHeader(){
   const strip=get('quotaStrip'), current=accounts.filter(accepts);
   const key=JSON.stringify(current.map(a=>[a.id,label(a),a.at,a.windows,staleFor(a),expired(a,'5 hours',a.windows?.['5 hours']||{})]));
@@ -1542,8 +1543,8 @@ function usageHeader(){
       const w=a.windows?.['5 hours'];
       const n=w&&!expired(a,'5 hours',w)?w.used:null;
       const button=el('button',{title:[label(a),...Object.entries(a.windows||{}).filter(([k,w])=>!expired(a,k,w)).map(([k,w])=>k+' '+w.used+'%'),
-        a.at?(staleFor(a)?'Last recorded ':'Updated ')+new Date(a.at).toLocaleString():'No usage sample recorded'].join(' · ')},
-        el('span',{text:label(a)}),el('b',{text:n==null?'—':n+'%'+(staleFor(a)?' *':'')}),meter(n,a));
+        w&&n==null&&'5-hour window ended. '+nextReading(a),a.at?(staleFor(a)?'Last recorded ':'Updated ')+new Date(a.at).toLocaleString():'No usage sample recorded'].filter(Boolean).join(' · ')},
+        el('span',{text:label(a)}),el('b',{text:n!=null?n+'%'+(staleFor(a)?' *':''):w?'Reset':'—'}),meter(n,a));
       button.onclick=()=>{activeQuota=a.id;openOptions(label(a)+' usage');quotaPanel(a)};
       return button;
     }));
@@ -1564,8 +1565,8 @@ function quotaPanel(a){
   for(const key of new Set(['5 hours','Weekly',...Object.keys(a.windows||{})])){
     const w=a.windows?.[key], old=!w||expired(a,key,w);
     const reset=w?.reset?resetText(w.reset):'Reset time unavailable';
-    nodes.push(el('div',{class:'quotaWindow'},el('div',{class:'optionRow'},key,el('strong',{text:old?'Unavailable':w.used+'%'})),
-      meter(old?0:w.used,a),el('small',{...(!old&&w?.reset?{'data-reset':w.reset}:{}),text:old&&w?'Last recorded '+w.used+'% · window expired':reset})));
+    nodes.push(el('div',{class:'quotaWindow'},el('div',{class:'optionRow'},key,el('strong',{text:!w?'Unavailable':old?'Reset':w.used+'%'})),
+      meter(old?0:w.used,a),el('small',{...(!old&&w?.reset?{'data-reset':w.reset}:{}),text:old&&w?'Window ended'+(w.reset?' '+new Date(w.reset).toLocaleString():'')+' · last recorded '+w.used+'%. '+nextReading(a):reset})));
   }
   nodes.push(el('p',{text:a.at?(staleFor(a)?'Stale sample · ':'Recorded ')+new Date(a.at).toLocaleString():'No usage sample recorded'}));
   if(a.connect){
