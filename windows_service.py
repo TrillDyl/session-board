@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 
-from platform_support import process_alive
+from platform_support import hold
 
 
 def shortcut():
@@ -15,10 +15,13 @@ def shortcut():
 
 
 def running(app):
-    try:
-        return process_alive(int((app/'.board-running').read_text()))
-    except (OSError, ValueError):
+    marker = app/'.board-running'
+    if not marker.exists():
         return False
+    held = hold(marker)
+    if held:
+        held.close()
+    return not held
 
 
 def stop(app):
@@ -80,6 +83,7 @@ if __name__ == '__main__':
     if not (app/'.session-board-install').exists():
         sys.exit('Use install.py or run server.py --root / directly.')
     if not running(app):
+        (app/'.board-stop').unlink(missing_ok=True)
         config = json.loads((app/'windows.local.json').read_text(encoding='utf-8'))
         for name in ('CODEX_HOME','CLAUDE_CONFIG_DIR'):
             if name in config:

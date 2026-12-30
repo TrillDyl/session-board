@@ -20,7 +20,7 @@ if WINDOWS:
     PLIST = windows_service.shortcut()
 else:
     DOMAIN = 'gui/'+str(os.getuid())
-FILES = ['platform_support.py','server.py','transcripts.py','providers.py','metrics.py','routing.py','hook.py','index.html']
+FILES = ['platform_support.py','server.py','transcripts.py','providers.py','metrics.py','routing.py','usage.py','hook.py','index.html']
 if WINDOWS:
     FILES.append('windows_service.py')
 MARK = APP/'.session-board-install'
@@ -63,7 +63,7 @@ def uninstall():
         sys.exit('This installer does not own the current installation.')
     if WINDOWS:
         windows_service.stop(APP)
-        for target in (PLIST, APP/'windows.local.json', APP/'.board-stop'):
+        for target in (PLIST, APP/'windows.local.json', APP/'.board-stop', APP/'.board-running'):
             target.unlink(missing_ok=True)
     elif PLIST.exists():
         service('bootout')

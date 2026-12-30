@@ -68,9 +68,15 @@ The installer starts the board in the background, installs the Claude skill and 
 
 ### Windows updates and removal
 
-From the checkout, run `git pull --ff-only`, then rerun your install command to update. Run `py -3 install.py --uninstall` to stop the managed process and remove the startup shortcut, skill and installed code. Logs, local state, original transcripts and browser preferences remain.
+From the checkout, run `git pull --ff-only`, then rerun your install command to update. The installer stops the running copy, replaces it and starts the new one. Run `py -3 install.py --uninstall` to stop the managed process and remove the startup shortcut, skill and installed code. Logs, local state, original transcripts and browser preferences remain.
 
-If startup fails, check `%USERPROFILE%\.claude\session-board\server.log` or the matching folder under your custom Claude configuration directory. Check for an existing server on port 47615 before retrying. If Startup is disabled by policy, use the foreground command.
+If the board stops, start it again from its shortcut:
+
+```powershell
+Start-Process "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\Session Board.lnk"
+```
+
+If you installed with `--no-startup` there is no shortcut, so rerun the install command instead. If startup fails, check `%USERPROFILE%\.claude\session-board\server.log` or the matching folder under your custom Claude configuration directory. Check for an existing server on port 47615 before retrying. Only one live board can use the port. If Startup is disabled by policy, use the foreground command. If the shortcut does not appear with Python from the Microsoft Store, which can redirect writes under AppData, install Python from python.org and rerun the installer.
 
 ## Quick start on macOS
 
@@ -137,6 +143,8 @@ Run `python3 install.py --uninstall` to remove an installation managed by this s
 
 The service listens on 127.0.0.1 port 47615. It reads local app files and serves session data to the browser. Keep the port private. Other processes on this computer can access it. Session names, paths, prompts and responses can contain sensitive information.
 
+While a page is open, the board also runs your installed Claude Code (`claude auth status` and `claude -p /usage`) about every two minutes to read current plan limits. Claude Code contacts Anthropic with its own sign-in. The board sends no session data and the command uses no tokens. Without Claude Code installed and signed in, this step is skipped.
+
 Privacy mode masks project names and titles on screen, hides agents and previews, and suppresses new alerts in the current tab. It does not remove data from the server, browser memory, URL, other tabs or notifications already delivered. Use demo mode for screenshots. Demo mode generates sample records without fetching sessions.
 
 By default the board polls every three seconds. Claude and Codex use different local formats, which can change. Codex support uses non-archived top-level threads from its local SQLite index and recent session events. Codex activity is approximate. A missing turn marker or 30 minutes of inactivity can make a turn appear complete. Codex does not supply Claude-style unread markers or agent trees here. Recent response previews and timelines use the last 2 MiB of the transcript, with up to 16,000 characters per preview. Desktop notifications depend on browser permissions.
@@ -153,16 +161,16 @@ Use **Settings → Project visibility** to uncheck a folder for All sessions. Se
 
 The board groups Claude Desktop profile records by account ID across detected data directories. The account menu remembers your last choice. Terminal sessions without a profile appear under All Claude. Edit labels in **Settings → Accounts**. Privacy mode uses generic names and disables account and project editing.
 
-The header shows the last recorded five-hour usage for accounts in the current filter. Click for weekly values, recorded time and available reset countdowns. An asterisk means a sample is over 15 minutes old. A dash indicates missing or expired data. Claude desktop history contains percentages and can pause when the usage tray is closed. It does not consistently provide reset times. Codex limits come from token-count events in recent local transcripts. Reloading reads local files and does not request new samples from a provider.
+The header shows the last recorded five-hour usage for accounts in the current filter. Click for weekly values, recorded time and available reset countdowns. An asterisk means a sample is over 15 minutes old. A dash indicates missing or expired data. Limits for the account Claude Code is signed in to are read live, with reset times. Other Claude accounts use Claude Desktop's saved history, which contains percentages, can pause when the usage tray is closed and does not consistently provide reset times. Codex limits come from token-count events in recent local transcripts. Reloading reads local data again and does not force a new sample.
 
 Choose the refresh interval in Settings. Optional alerts for fresh samples crossing 75%, 90% or 100% require alerts to be enabled. Quiet hours apply. Click a token count for the recorded breakdown. Session details combine the main transcript and available agents. Claude cache reads and writes are separate. Codex cached input and reasoning are subsets of reported totals. Counts are not billing estimates or subscription percentages.
 
 
 ## Side tabs and chat links
 
-The sidebar uses shorter timestamps and session metadata on narrow screens. Use Settings to open the command palette or press ⌘K. The checkmark moves a reply into Done for the current browser until new activity arrives. Undo restores the previous state. It does not modify Claude files.
+The sidebar uses shorter timestamps and session metadata on narrow screens. Use Settings to open the command palette or press ⌘K (Ctrl K on Windows). The checkmark moves a reply into Done for the current browser until new activity arrives. Undo restores the previous state. It does not modify Claude files.
 
-On macOS, Open chat sends the session link to the running Claude process associated with the session account. Start the matching profile first. The local endpoint accepts same-origin POST requests for recognized Claude session IDs only. macOS may request Automation permission. Codex uses its normal app link.
+On macOS, Open chat sends the session link to the running Claude process associated with the session account. Start the matching profile first. The local endpoint accepts same-origin POST requests for recognized Claude session IDs only. macOS may request Automation permission. On Windows, Open chat uses the default app for `claude://` links. Codex uses its normal app link.
 
 
 ## Contributing

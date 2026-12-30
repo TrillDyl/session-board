@@ -44,6 +44,27 @@ def profile_roots():
     return [roaming, *(local/'Packages').glob('Claude*/LocalCache/Roaming')]
 
 
+def hold(path):
+    """Open and lock path, or return None while another process has it.
+
+    The system drops the lock when its owner exits, even after a crash or a
+    restart, so unlike a saved process id it can't point at the wrong process.
+    """
+    f = open(path, 'a+b')
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
 def process_alive(pid):
     if pid <= 0:
         return False
@@ -61,7 +82,7 @@ def process_alive(pid):
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
     handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
     if not handle:
-        return False
+        return ctypes.get_last_error() == 5  # ACCESS_DENIED: running, but not ours to query
     try:
         return kernel.WaitForSingleObject(handle, 0) == 258  # WAIT_TIMEOUT
     finally:

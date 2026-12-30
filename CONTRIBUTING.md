@@ -4,7 +4,7 @@ Fork this repository, create a branch from main, and open a pull request against
 
 ## Local preview
 
-Use `py -3` in place of `python3` in Windows PowerShell. Run `python3 -m unittest -v` to exercise synthetic session fixtures. The Windows install test uses temporary configuration and startup directories and requires port 47615 to be free.
+Use `py -3` in place of `python3` in Windows PowerShell. Run `python3 -m unittest -v` to exercise synthetic session fixtures. The Windows install test uses temporary configuration and startup directories and requires port 47615 to be free, so run `py -3 install.py --uninstall` first if the board is installed. Pull requests run the same tests on Windows and macOS with Python 3.9 and 3.13.
 
 For UI changes, serve the checkout on a temporary local port and open demo mode.
 
@@ -19,6 +19,6 @@ For backend changes, run `python3 server.py --root / --port 47619` and visit [th
 ## Before opening a PR
 
 - Check the three layouts at desktop and narrow sidebar widths. Try both themes, keyboard navigation, collapsed filters and the details panel.
-- Keep local session reads on the Mac. Explain any new file access, permissions, or dependencies.
+- Keep session data on the computer it came from. Put Windows and macOS differences in `platform_support.py` or `windows_service.py` where you can. Explain any new file access, permissions, or dependencies.
 - Use only fictional data in tests, screenshots and reports. Never include real transcripts, session IDs, account details, local paths, logs, credentials or database files.
 - Review `git diff --cached` before committing. Changes after approval may need another review.

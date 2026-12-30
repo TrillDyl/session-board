@@ -10,12 +10,13 @@ GET /agent.json?id=  one agent in full: its prompt, steps and output.
 All three take ?project=: a folder path, a project's name (or part of it), or
 "all". Without it they show --root, so one server covers every project.
 
-Started at login by ~/Library/LaunchAgents/local.session-board.plist.
+Started at login by ~/Library/LaunchAgents/local.session-board.plist on macOS
+and by windows_service.py, from a Startup shortcut, on Windows.
 Usage: server.py --root <project folder> [--port 47615]
 """
 import argparse
 import ntpath
-from platform_support import in_project, project_name, project_path
+from platform_support import hold, in_project, project_name, project_path
 import glob
 import json
 import os
@@ -29,6 +30,7 @@ import transcripts
 import providers
 import metrics
 import routing
+import usage
 import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,6 +46,8 @@ SAME_AGENT_MS = 90 * 1000
 ARGS = None
 LOCK = threading.Lock()
 DETAIL = {}     # agent id -> its full record, from the last build that saw it
+BOARDS = {}     # ?project= -> (when built, the response), shared by every open page
+SHARE_S = 2.5   # just under the page's fastest refresh
 
 
 def load_json(path):
@@ -281,6 +285,17 @@ def build(root):
     }
 
 
+def board_json(project):
+    with LOCK:
+        for key in [k for k, (at, _) in BOARDS.items() if time.monotonic() - at >= SHARE_S]:
+            del BOARDS[key]
+        if project not in BOARDS:
+            root = find_root(project)
+            board = build(root) if root else {'error': 'No project matches', 'projects': projects(records() + providers.codex(int(time.time()*1000))[1])}
+            BOARDS[project] = time.monotonic(), json.dumps(board).encode()
+        return BOARDS[project][1]
+
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, code, body, ctype):
         self.send_response(code)
@@ -321,14 +336,15 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 self.send(500, b'index.html is missing', 'text/plain')
         elif path == '/status.json':
+            usage.WANTED.set()
             try:
-                with LOCK:
-                    root = find_root(query.get('project'))
-                    board = build(root) if root else {'error': 'No project matches', 'projects': projects(records() + providers.codex(int(time.time()*1000))[1])}
-                body = json.dumps(board).encode()
-                self.send(200, body, 'application/json')
+                code, body = 200, board_json(query.get('project'))
             except Exception as err:
-                self.send(500, json.dumps({'error': str(err)}).encode(), 'application/json')
+                code, body = 500, json.dumps({'error': str(err)}).encode()
+            try:
+                self.send(code, body, 'application/json')
+            except ConnectionError:
+                pass    # the page was closed or reloaded before the answer
         elif path == '/preview.json':
             with LOCK:
                 data = providers.preview(query.get('id'))
@@ -359,6 +375,28 @@ def warm_up():
         pass
 
 
+class BoardServer(ThreadingHTTPServer):
+    # On Windows this option would let a second board share a port already in use.
+    allow_reuse_address = os.name != 'nt'
+
+
+def serve_until_stopped(http):
+    """Serve for windows_service.py: hold .board-running until .board-stop appears."""
+    ready, stop = os.path.join(HERE, '.board-running'), os.path.join(HERE, '.board-stop')
+    held = None
+    for _ in range(50):     # whoever is checking for a running board holds it for an instant
+        held = hold(ready)
+        if held:
+            break
+        time.sleep(.1)
+    if not held:
+        raise SystemExit('Session Board is already running.')
+    http.timeout = .25
+    with held:
+        while not os.path.exists(stop):
+            http.handle_request()
+
+
 def main():
     global ARGS
     ap = argparse.ArgumentParser()
@@ -367,20 +405,12 @@ def main():
     ap.add_argument('--managed', action='store_true', help=argparse.SUPPRESS)
     ARGS = ap.parse_args()
     threading.Thread(target=warm_up, daemon=True).start()
-    with ThreadingHTTPServer(('127.0.0.1', ARGS.port), Handler) as http:
-        if not ARGS.managed:
+    threading.Thread(target=usage.watch, daemon=True).start()
+    with BoardServer(('127.0.0.1', ARGS.port), Handler) as http:
+        if ARGS.managed:
+            serve_until_stopped(http)
+        else:
             http.serve_forever()
-            return
-        from pathlib import Path
-        ready = Path(HERE)/'.board-running'
-        stop = Path(HERE)/'.board-stop'
-        http.timeout = 0.25
-        ready.write_text(str(os.getpid()))
-        try:
-            while not stop.exists():
-                http.handle_request()
-        finally:
-            ready.unlink(missing_ok=True)
 
 
 if __name__ == '__main__':

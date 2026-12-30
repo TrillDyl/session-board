@@ -17,6 +17,7 @@ import platform_support as support
 import providers
 import server
 import transcripts
+import usage
 
 
 class PlatformTests(unittest.TestCase):
@@ -40,6 +41,66 @@ class PlatformTests(unittest.TestCase):
     def test_live_process(self):
         self.assertTrue(support.process_alive(os.getpid()))
         self.assertFalse(support.process_alive(0))
+
+    def test_lock(self):
+        with tempfile.TemporaryDirectory() as root:
+            marker = Path(root)/'.board-running'
+            marker.write_text(str(os.getpid()))     # left by a crash, naming a live process
+            held = support.hold(marker)
+            self.assertTrue(held)
+            code = 'import sys,platform_support as s; sys.exit(s.hold(sys.argv[1]) is None)'
+            other = [sys.executable,'-c',code,str(marker)]
+            self.assertEqual(subprocess.run(other).returncode, 1)
+            held.close()
+            self.assertEqual(subprocess.run(other).returncode, 0)
+
+    def test_second_board_is_refused(self):
+        first = server.BoardServer(('127.0.0.1',0), server.Handler)
+        try:
+            with self.assertRaises(OSError):
+                server.BoardServer(first.server_address, server.Handler).server_close()
+        finally:
+            first.server_close()
+
+    def test_usage(self):
+        now = 1798650000000     # Dec 30 2026, 17:00 UTC
+        text = ('Current session: 12% used · resets 6pm (America/New_York)\n'
+                'Current week (all models): 40.5% used · resets Jan 5, 2027 at 8pm (America/New_York)\n')
+        windows = usage.parse(text, now)
+        self.assertEqual((windows['5 hours']['used'], windows['Weekly']['used']), (12, 40.5))
+        with patch.object(usage,'ZoneInfo',side_effect=usage.ZoneInfoNotFoundError):
+            local = usage.parse(text, now)          # Windows without the tzdata package
+        for label in ('5 hours','Weekly'):
+            self.assertGreater(local[label]['reset'], now)
+
+    def test_usage_command(self):
+        done = subprocess.CompletedProcess([], 0, stdout=b'{"orgId":"demo"}')
+        with patch.object(usage.subprocess,'run',return_value=done) as run:
+            self.assertEqual(usage.run('auth','status'), {'orgId':'demo'})
+        self.assertEqual(run.call_args.kwargs['creationflags'], 0x08000000 if os.name=='nt' else 0)
+
+    def test_same_account_in_two_folders(self):
+        with tempfile.TemporaryDirectory() as root:
+            for folder, at in [('Packaged',2000),('Standard',1000)]:
+                profile = Path(root)/folder/'Claude'
+                (profile/'claude-code-sessions').mkdir(parents=True)
+                (profile/'config.json').write_text(json.dumps(dict(lastKnownAccountUuid='user')))
+                (profile/'plan-usage-history.json').write_text(json.dumps(dict(
+                    samples=[dict(t=at,org='org',u=dict(fh=at/100))])))
+            roots = [Path(root)/'Packaged', Path(root)/'Standard']
+            with patch.object(metrics,'profile_roots',return_value=roots), \
+                 patch.object(providers,'HOME',Path(root)/'none'):
+                found = metrics.accounts([dict(account='claude-user',org='org')], [])
+            self.assertEqual([a['at'] for a in found], [2000])
+
+    def test_shell_agents(self):
+        for output, name, command in [
+                ('/private/tmp/claude-501/demo/tasks/b1.output','Bash','codex exec "Review"'),
+                (r'C:\Users\Demo User\AppData\Local\Temp\claude\C--Demo\id\tasks\b1.output','PowerShell','claude.exe -p "Review"')]:
+            chat = transcripts.ChatFile('unused')
+            chat.tool_use(dict(id='t1',name=name,input=dict(command=command,run_in_background=True)), 1)
+            chat.tool_result(dict(tool_use_id='t1',content='Output is being written to: '+output+'. Wait.'), 2, None)
+            self.assertEqual(chat.cli['t1']['outputFile'], output)
 
     def test_sources(self):
         with tempfile.TemporaryDirectory() as root:
@@ -106,6 +167,8 @@ class PlatformTests(unittest.TestCase):
             try:
                 run()
                 self.assertTrue(shortcut.is_file())
+                check()
+                run()                   # an update replaces the running copy
                 check()
                 run('--no-startup')
                 self.assertFalse(shortcut.exists())

@@ -79,17 +79,31 @@ def preview(sid):
     return {'reply':reply, 'events':events}
 
 
+def threads(path):
+    def query(options):
+        with closing(sqlite3.connect(path.as_uri()+options, uri=True, timeout=.2)) as db:
+            return db.execute("""SELECT id,cwd,title,created_at,updated_at,rollout_path
+                FROM threads WHERE archived=0 AND source NOT LIKE '%subagent%'
+                ORDER BY updated_at DESC""").fetchall()
+    try:
+        return query('?mode=ro')
+    except sqlite3.OperationalError:
+        # A WAL database whose -wal/-shm files are gone cannot be opened read-only.
+        # With no pending WAL the main file is complete, so read it as immutable.
+        wal = Path(str(path)+'-wal')
+        if wal.exists() and wal.stat().st_size:
+            raise
+        return query('?mode=ro&immutable=1')
+
+
 def codex(now):
     databases = sorted(HOME.glob('state_[0-9]*.sqlite'), key=lambda p:int(p.stem.split('_')[-1]), reverse=True)
     if not databases:
         return [], [], None
     chats, records = [], []
     try:
-        with closing(sqlite3.connect(databases[0].resolve().as_uri()+'?mode=ro', uri=True, timeout=.2)) as db:
-            rows = db.execute("""SELECT id,cwd,title,created_at,updated_at,rollout_path
-                FROM threads WHERE archived=0 AND source NOT LIKE '%subagent%'
-                ORDER BY updated_at DESC""").fetchall()
-    except sqlite3.Error:
+        rows = threads(databases[0].resolve())
+    except (sqlite3.Error, OSError):
         return [], [], 'Codex index unavailable'
     for uid, cwd, title, created, updated, path in rows:
         if not cwd:

@@ -1,13 +1,21 @@
 name: Platform checks
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   sessions:
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
+        python: ['3.9', '3.13']
     runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     steps:
@@ -16,5 +24,5 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
       - run: python -m unittest -v

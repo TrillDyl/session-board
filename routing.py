@@ -1,4 +1,4 @@
-"""Send Claude's existing chat link to a running macOS profile."""
+"""Open a chat in Claude: the matching running profile on macOS, the default app on Windows."""
 import os
 import re
 import subprocess

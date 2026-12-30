@@ -4,15 +4,25 @@ from functools import lru_cache
 from pathlib import Path
 import providers
 import transcripts
-
+import usage
 from platform_support import profile_roots
+
+PARSED = {}     # path -> (its stamp, its contents), so an unchanged file is read once
 
 
 def document(path):
     try:
+        info = path.stat()
+        stamp = info.st_mtime_ns, info.st_size, info.st_ino
+        known = PARSED.get(path)
+        if known and known[0] == stamp:
+            return known[1]
         data = json.loads(path.read_bytes())
-        return data if isinstance(data, dict) else {}
+        data = data if isinstance(data, dict) else {}
+        PARSED[path] = stamp, data
+        return data
     except (ValueError, OSError):
+        PARSED.pop(path, None)
         return {}
 
 
@@ -35,6 +45,12 @@ def records():
 
 
 def claude_usage(profile, orgs):
+    saved = saved_usage(profile, orgs)
+    live = max((usage.LATEST[o] for o in orgs if o in usage.LATEST), key=lambda r:r['at'], default={})
+    return live if live.get('at',0) > saved.get('at',0) else saved
+
+
+def saved_usage(profile, orgs):
     samples = document(profile/'plan-usage-history.json').get('samples') or []
     sample = max((s for s in samples if isinstance(s,dict) and s.get('org') in orgs
                   and isinstance(s.get('t'),int) and isinstance(s.get('u'),dict)),
@@ -90,7 +106,10 @@ def accounts(recs, extra):
             continue
         key = 'claude-'+uid
         name = profile.name.removeprefix('Claude').strip('- ') or 'Personal'
-        items[key] = dict(id=key,name=name,app='Claude',**claude_usage(profile,orgs.get(key,set())))
+        item = dict(id=key,name=name,app='Claude',**claude_usage(profile,orgs.get(key,set())))
+        # Windows can hold a standard and a packaged copy of one account: keep the newer sample.
+        if key not in items or items[key].get('at',0) <= item.get('at',0):
+            items[key] = item
     for key in orgs:
         items.setdefault(key,dict(id=key,name='Profile '+key[7:13],app='Claude'))
     for key,item in items.items():
