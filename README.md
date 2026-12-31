@@ -37,6 +37,7 @@ Both apps display the same local board. To switch from fictional data to your ow
 
 ## What you can do
 
+- **See what needs you**: open questions, chats blocked on you and failures each show the reason on the card.
 - **Triage conversations** across Claude profiles and Codex projects. Hide accounts you don't want to see. Filter by account, project, status or agent activity.
 - **Investigate failures** even when the parent session finished successfully. A red badge counts outstanding agent failures. Acknowledge one or all, then use the Acknowledged filter to restore them.
 - **Follow progress** through expandable agent prompts, activity, output, token counts and a resizable session preview.
@@ -134,7 +135,7 @@ Run `python3 install.py --uninstall` to remove an installation managed by this s
 | Resize details on desktop | Drag the left edge or focus it and use the arrow keys |
 | Hide finished work | Settings → Focus mode |
 | Mask content | Settings → Privacy mode |
-| Mark a reply read on the board | Checkmark on a Your turn card |
+| Mark a reply read on the board | Checkmark on a Your turn or Blocked on you card |
 | Adjust theme, density, alerts and quiet hours | Settings in the upper right |
 
 ![Board view with fictional data](board.png)

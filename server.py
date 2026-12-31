@@ -43,6 +43,8 @@ MAX_FINISHED = 60
 # An agent reported by hand (hook.py) is one the transcripts already show if one of
 # those was started, or sent more work, this close to it.
 SAME_AGENT_MS = 90 * 1000
+# A background agent with nothing new for this long no longer keeps an unread chat in Working.
+QUIET_AGENT_MS = 30 * 60 * 1000
 
 ARGS = None
 LOCK = threading.Lock()
@@ -59,7 +61,7 @@ def load_json(path):
         return None
 
 
-def hook_agents(hook, known):
+def hook_agents(hook, known, alive):
     """Agents only hook.py knows about: those whose transcript is missing or that have none."""
     out = []
     ids = {a['id'] for a in known}
@@ -72,7 +74,7 @@ def hook_agents(hook, known):
             continue
         out.append({
             'id': aid, 'title': a.get('title') or a.get('type') or 'Subagent', 'type': a.get('type') or '',
-            'model': '', 'status': 'working' if a.get('status') == 'working' else 'done',
+            'model': '', 'status': 'done' if a.get('status') != 'working' else 'working' if alive else 'stopped',
             'startedAt': start, 'endedAt': a.get('endedAt'), 'lastActivityAt': a.get('endedAt') or start,
             'toolCalls': None, 'current': '', 'lastStep': '', 'note': '', 'startedBy': None,
             'messages': [], 'steps': [], 'output': a.get('summary') or '',
@@ -98,7 +100,31 @@ def for_list(a):
 records = metrics.records
 
 
-def projects(recs):
+def turn_began(r, live):
+    """When the turn an app chat is in began, or None between turns.
+
+    The app used to write turnOpenAt. Versions since late 2026 don't, so go by
+    what Claude Code says about the running session.
+    """
+    if r.get('turnOpenAt'):
+        return r['turnOpenAt']
+    says = next((live[i] for i in app_ids(r) if i in live), {})
+    if says.get('status') in ('busy', 'waiting'):
+        return says.get('statusUpdatedAt') or says.get('updatedAt') or r.get('lastTurnEdgeAt') or 1
+    return None
+
+
+def blocked_on(r):
+    """What Claude's own summary of its last reply says it needs from the person, or ''."""
+    said = r.get('postTurnSummary')
+    if not isinstance(said, dict) or said.get('status_category') != 'blocked':
+        return ''
+    if not said.get('summarizes_uuid') or said['summarizes_uuid'] != r.get('lastAssistantUuid'):
+        return ''       # about an earlier reply
+    return transcripts.clip(said.get('needs_action'), 240)
+
+
+def projects(recs, live):
     """Every folder that has had a chat, most recently used first."""
     found = {}
     for r in recs:
@@ -109,7 +135,7 @@ def projects(recs):
         if r.get('isArchived'):
             continue
         p['chats'] += 1
-        if r.get('turnOpenAt'):
+        if turn_began(r, live):
             p['working'] += 1
         elif (r.get('lastFocusedAt') or 0) < edge:
             p['unread'] += 1
@@ -148,28 +174,34 @@ def app_ids(r):
 
 
 def terminal_chats(recs, hooks, live, now):
-    """Chats known only from their transcript: no app record and no hook. (chat, path) for each."""
+    """Chats with a transcript and no app record. (chat, path) for each."""
     out = []
-    skip = {i for r in recs for i in app_ids(r)} | set(hooks)
+    skip = {i for r in recs for i in app_ids(r)}
     for sid, path in transcripts.recent_chats(now - TERMINAL_CHAT_TTL_MS, live).items():
         if sid in skip or not transcripts.by_hand(path):
             continue
         chat = transcripts.tail(transcripts.ChatFile, path)
         if not chat.first_prompt or not chat.cwd:
             continue        # opened, or cleared, and nothing asked yet
-        status, why, waiting_since, turn = 'done', None, None, None
+        status, why, waiting_since, turn, detail = 'done', None, None, None, ''
+        hook = hooks.get(sid) or {}
         if sid in live:
             # Newer versions say what they are doing. For others go by the last turn.
             says = live[sid].get('status')
             if says == 'busy' or chat.turn_open and says in (None, 'waiting'):
                 status, turn = 'working', chat.turn_open or live[sid].get('statusUpdatedAt')
-                asked = max(chat.questions.values(), default=0)
-                if says == 'waiting' or asked:
-                    status, why = 'waiting', 'question' if asked else None
+                asked, question = max(chat.questions.values(), default=(0, ''))
+                if hook.get('status') == 'waiting' and (hook.get('since') or 0) >= (turn or 0) - 2000:
+                    status, waiting_since = 'waiting', hook.get('since')
+                    why, detail = hook.get('why'), hook.get('ask') or question
+                elif says == 'waiting' or asked:
+                    status, why, detail = 'waiting', 'question' if asked else None, question
                     waiting_since = asked or live[sid].get('statusUpdatedAt')
+        if status == 'done' and hook.get('status') == 'failed' and (hook.get('since') or 0) >= chat.last - 5000:
+            status, detail = 'failed', hook.get('why') or ''
         out.append(({
             'id': sid, 'title': (chat.title or chat.auto_title or chat.first_prompt) + ' (terminal)',
-            'cwd': chat.cwd, 'project': project_name(chat.cwd), 'status': status, 'why': why,
+            'cwd': chat.cwd, 'project': project_name(chat.cwd), 'status': status, 'why': why, 'detail': detail,
             'startedAt': chat.started, 'turnStartedAt': turn if status == 'working' else None,
             'waitingSince': waiting_since, 'lastActivityAt': chat.last, 'link': None, 'parentId': None,
         }, path))
@@ -184,8 +216,9 @@ def terminal_folders(terminal):
 
 def all_projects():
     now, recs = int(time.time() * 1000), records()
-    terminal = terminal_chats(recs, hook_states(), transcripts.live_sessions(), now)
-    return projects(recs + providers.codex(now)[1] + terminal_folders(terminal))
+    live = transcripts.live_sessions()
+    terminal = terminal_chats(recs, hook_states(), live, now)
+    return projects(recs + providers.codex(now)[1] + terminal_folders(terminal), live)
 
 
 def build(root):
@@ -202,7 +235,7 @@ def build(root):
         if r.get('isArchived'):
             continue
         hook = next((hooks[i] for i in cli_ids if i in hooks), None)
-        found, asked = [], 0
+        found, asked, question, prompted = [], 0, '', 0
         source = None
         for i in cli_ids:
             path = transcripts.chat_path(i)
@@ -210,27 +243,41 @@ def build(root):
                 source = source or path
                 chat, theirs = transcripts.agents_in(path, i in live)
                 found += theirs
-                asked = max([asked] + list(chat.questions.values()))
-        found += hook_agents(hook, found)
+                asked, question = max([(asked, question)] + list(chat.questions.values()))
+                prompted = max(prompted, chat.turn_open)
+        found += hook_agents(hook, found, any(i in live for i in cli_ids))
 
-        turn_open = r.get('turnOpenAt')
+        turn_open = turn_began(r, live)
+        if turn_open and not r.get('turnOpenAt'):
+            turn_open = prompted or turn_open       # the session's own time moves on during a turn
+        waiting = any(live[i].get('status') == 'waiting' for i in cli_ids if i in live)
         edge = r.get('lastTurnEdgeAt') or r.get('lastActivityAt') or 0
-        waiting_since, why = None, None
+        waiting_since, why, detail, seen = None, None, '', (r.get('lastFocusedAt') or 0) >= edge
         if turn_open:
             status = 'working'
             if hook and hook.get('status') == 'waiting' and (hook.get('since') or 0) >= turn_open - 2000:
                 status, waiting_since, why = 'waiting', hook.get('since'), hook.get('why')
+                detail = hook.get('ask') or question
             elif asked >= turn_open - 2000:
-                status, waiting_since, why = 'waiting', asked, 'question'
+                status, waiting_since, why, detail = 'waiting', asked, 'question', question
+            elif waiting:
+                status = 'waiting'
+                waiting_since = max(live[i].get('statusUpdatedAt') or 0 for i in cli_ids if i in live) or None
+        elif r.get('error') and (r.get('errorAt') or 0) >= edge - 5000:
+            status, detail = 'failed', transcripts.clip(r['error'], 240)
         elif hook and hook.get('status') == 'failed' and (hook.get('since') or 0) >= edge - 5000:
-            status, why = 'failed', hook.get('why')
-        elif (r.get('lastFocusedAt') or 0) >= edge:
-            status = 'done'
+            status, detail = 'failed', hook.get('why') or ''
+        elif blocked_on(r):
+            status, detail = 'blocked', blocked_on(r)
         else:
-            status = 'unread'
-        # The turn is over and read, but agents it left in the background are still going.
-        if status == 'done' and any(a['status'] == 'working' for a in found):
-            status, why = 'working', 'agents'
+            status = 'done' if seen else 'unread'
+        # The turn is over, but agents it left in the background are still going. One that
+        # has gone quiet may be stuck, and must not hide a reply nobody has read.
+        if status in ('done', 'unread') and any(
+                a['status'] == 'working' and (seen or now - a['lastActivityAt'] < QUIET_AGENT_MS) for a in found):
+            status = 'working'
+        if status == 'working' and not prompted and any(a['status'] == 'working' for a in found):
+            why = 'agents'
 
         sid = r.get('sessionId')
         providers.SOURCES[sid] = ('Claude',source)
@@ -243,6 +290,8 @@ def build(root):
             'project': project_name(r['cwd']),
             'status': status,
             'why': why,
+            'detail': detail,
+            'seen': seen,
             'startedAt': r.get('createdAt'),
             'turnStartedAt': turn_open,
             'waitingSince': waiting_since,
@@ -252,14 +301,11 @@ def build(root):
         })
         add_agents(agents, found, sid, title, link)
 
-    # Chats the app has no record of (a terminal session in this project).
+    # Terminal chats only hook.py knows about. Those with a transcript come from terminal_chats().
     for sid, h in hooks.items():
-        if sid in used or not in_project(h.get('cwd'), root):
+        if sid in used or not in_project(h.get('cwd'), root) or transcripts.chat_path(sid):
             continue
         if h.get('status') == 'ended' or now - (h.get('updatedAt') or 0) > TERMINAL_CHAT_TTL_MS:
-            continue
-        path = transcripts.chat_path(sid)
-        if path and not transcripts.by_hand(path):
             continue
         st = h.get('status')
         status = {'working': 'working', 'waiting': 'waiting', 'failed': 'failed'}.get(st, 'done')
@@ -270,7 +316,8 @@ def build(root):
             'cwd': h.get('cwd'),
             'project': project_name(h.get('cwd')),
             'status': status,
-            'why': h.get('why'),
+            'why': h.get('why') if status == 'waiting' else None,
+            'detail': (h.get('ask') if status == 'waiting' else h.get('why') if status == 'failed' else '') or '',
             'startedAt': h.get('startedAt'),
             'turnStartedAt': h.get('since') if status == 'working' else None,
             'waitingSince': h.get('since') if status == 'waiting' else None,
@@ -278,9 +325,8 @@ def build(root):
             'link': None,
             'parentId': None,
         })
-        providers.SOURCES[sid] = ('Claude',path)
-        found = transcripts.agents_in(path, sid in live)[1] if path else []
-        add_agents(agents, found + hook_agents(h, found), sid, title, None)
+        providers.SOURCES[sid] = ('Claude',None)
+        add_agents(agents, hook_agents(h, [], True), sid, title, None)
 
     terminal = terminal_chats(recs, hooks, live, now)
     for c, path in terminal:
@@ -289,6 +335,7 @@ def build(root):
         sid = c['id']
         providers.SOURCES[sid] = ('Claude',path)
         found = transcripts.agents_in(path, sid in live)[1]
+        found += hook_agents(hooks.get(sid), found, sid in live)
         if c['status'] == 'done' and any(a['status'] == 'working' for a in found):
             c.update(status='working', why='agents')
         chats.append(c)
@@ -316,13 +363,13 @@ def build(root):
         c['finishedAgents'] = count.get(c['id'], 0)
     DETAIL.update((a['id'], a) for a in agents)
 
-    folders_all = projects(recs + folders + terminal_folders(terminal))
+    folders_all = projects(recs + folders + terminal_folders(terminal), live)
     canonical = {project_path(p['path']):p['path'] for p in folders_all}
     for c in chats:
         c['cwd'] = canonical.get(project_path(c['cwd']),c['cwd'])
     root = canonical.get(project_path(root), root)
     return {
-        'version': 5,
+        'version': 6,
         'accounts': accounts,
         'updatedAt': now,
         'root': root,

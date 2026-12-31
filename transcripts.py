@@ -260,7 +260,7 @@ class ChatFile(Tail):
         self.watch = set()      # tool ids whose result we still want
         self.ends = {}          # tool id -> {at, status, text}
         self.cli = {}           # tool id -> an agent run from the shell
-        self.questions = {}     # tool id -> when it asked the user something, until answered
+        self.questions = {}     # tool id -> (when it asked the user something, what), until answered
         self.title = self.auto_title = ''   # the name the user gave it, and Claude's own
         self.started = self.last = 0
         self.turn_open = 0      # when the unfinished turn began, or 0
@@ -308,6 +308,7 @@ class ChatFile(Tail):
                     self.turn_open = 0
                 elif typed and not typed.startswith('! ') and not x.get('isSidechain'):
                     self.turn_open = at
+                    self.questions.clear()      # a new prompt leaves an old question behind
         elif not x.get('isSidechain'):
             going = x['message'].get('stop_reason') in (None, 'tool_use', 'pause_turn')
             self.turn_open = (self.turn_open or at) if going else 0
@@ -325,7 +326,9 @@ class ChatFile(Tail):
             self.watch.add(b['id'].encode())
         elif b.get('name') == 'AskUserQuestion':
             self.watch.add(b['id'].encode())
-            self.questions[b['id']] = at
+            asks = [q.get('question') for q in args.get('questions') or [] if isinstance(q, dict)]
+            more = ' (+%d more)' % (len(asks) - 1) if len(asks) > 1 else ''
+            self.questions[b['id']] = at, clip(asks[0] if asks else '', 200) + more
         elif b.get('name') in ('Bash', 'PowerShell') and args.get('run_in_background'):
             cmd = str(args.get('command') or '')
             if CLI_AGENT.search(cmd):
