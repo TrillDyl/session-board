@@ -30,9 +30,11 @@
   .banner { border-radius: 14px; padding: 16px 18px; margin-bottom: 22px; border: 1px solid var(--line); background: var(--card); }
   .banner.ask { background: var(--ask-bg);  }
   .banner.turn { background: var(--turn-bg);  }
+  .banner.fail { background: color-mix(in srgb,var(--fail) 8%,var(--card)); }
   .banner strong { font-size: 18px; display: block; }
   .banner.ask strong { color: var(--ask); }
   .banner.turn strong { color: var(--turn); }
+  .banner.fail strong { color: var(--fail); }
   .banner span { color: var(--muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 22px 0 8px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 8px; }
@@ -336,7 +338,7 @@ main {container-type:inline-size}
   #counts{font-size:11px}
   .bar select,.search{height:30px;font-size:12px}
   #views button{height:24px}
-  #banner.ask,#banner.turn{display:none}
+  #banner.ask,#banner.turn,#banner.fail{display:none}
   section>h2{margin:14px 0 6px;font-size:12px}
   .topline{gap:0;padding-right:5px}
   .topline button.row{font-size:13px;padding:9px 4px 9px 10px;gap:3px 7px}
@@ -391,6 +393,11 @@ button.row .sessionTitle .title{flex:0 1 auto;min-width:0}
 .ack{display:inline-flex;align-items:center;justify-content:center;gap:3px;min-width:24px;height:24px;padding:0 4px;border:0;background:transparent;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
 .ack svg{width:14px;height:14px;stroke-width:2}
 .ack:hover,.ack:focus-visible{color:var(--done);background:var(--bg)}
+.reason {margin:-6px 16px 11px 66px;font-size:13px;color:var(--ask);overflow-wrap:anywhere}
+.reason.failed {color:var(--fail)}
+article:not(.expanded)>.reason {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@container(max-width:510px){.reason {margin:-4px 12px 9px 30px}}
+@media(max-width:640px){.reason {margin:-4px 9px 7px 25px}}
 </style>
 </head>
 <body>
@@ -437,7 +444,7 @@ button.row .sessionTitle .title{flex:0 1 auto;min-width:0}
   <div class="bar" id="filterBar">
     <label class="search"><svg viewBox="0 0 20 20"><circle cx="8" cy="8" r="5.5"/><path d="m12 12 5 5"/></svg><input id="search" type="search" aria-label="Search sessions and agents" placeholder="Search sessions and agents"></label>
     <select id="provider" aria-label="Filter by app or account" hidden><option value="">All accounts</option></select>
-    <select id="status" aria-label="Filter by status"><option value="">All statuses</option><option value="waiting">Needs answer</option><option value="working">Working</option><option value="unread">Your turn</option><option value="failed">Failed</option><option value="ack">Acknowledged</option><option value="done">Done</option></select>
+    <select id="status" aria-label="Filter by status"><option value="">All statuses</option><option value="waiting">Needs answer</option><option value="blocked">Blocked on you</option><option value="working">Working</option><option value="unread">Your turn</option><option value="failed">Failed</option><option value="ack">Acknowledged</option><option value="done">Done</option></select>
     <select id="agentFilter" aria-label="Filter by agents"><option value="">All sessions</option><option value="any">With agents</option><option value="running">Running agents</option><option value="none">No agents</option></select>
     <div id="views" role="group" aria-label="Layout">
       <button title="Sessions (1)" aria-label="Sessions" data-view="sessions"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="6" rx="1"/><rect x="3" y="12" width="14" height="5" rx="1"/></svg></button>
@@ -476,6 +483,7 @@ const STALE_MS = 15000;
 
 const LABEL = {
   waiting: 'Needs your answer',
+  blocked: 'Blocked on you',
   unread: 'Your turn',
   working: 'Working',
   failed: 'Failed',
@@ -484,7 +492,7 @@ const LABEL = {
 };
 const QUIET_MS = 5 * 60000;   // a running agent that has written nothing for this long says so
 const FINISHED_SHOWN = 4;     // per chat, until "Show more"
-const CHATS_SHOWN = { done: 12, unread: 6 };   // until "Show more"; unread ones fold only across all projects
+const CHATS_SHOWN = { done: 12, unread: 6, blocked: 6 };   // until "Show more"; unread ones fold only across all projects
 const PROJECT = new URLSearchParams(location.search).get('project') || '';
 const QUERY = PROJECT ? '&project=' + encodeURIComponent(PROJECT) : '';
 
@@ -519,15 +527,22 @@ function clock(t) {
   return new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-function statusKey(s) { return s === 'waiting' ? 'ask' : s === 'unread' ? 'turn' : s; }
+function statusKey(s) { return s === 'waiting' || s === 'blocked' ? 'ask' : s === 'unread' ? 'turn' : s; }
 
 function timing(c, now) {
   if (c.status === 'waiting') return (c.why === 'approval' ? 'approval, ' : c.why === 'question' ? 'question, ' : '') + 'waiting ' + dur(now - (c.waitingSince || c.lastActivityAt));
-  if (c.status === 'unread') return 'finished ' + dur(now - c.lastActivityAt) + ' ago';
+  if (c.status === 'unread' || c.status === 'blocked') return 'finished ' + dur(now - c.lastActivityAt) + ' ago';
   if (c.why === 'agents') return 'agents still running';
   if (c.status === 'working') return c.turnStartedAt ? 'this turn ' + dur(now - c.turnStartedAt) : 'running';
   return 'last active ' + (now - c.lastActivityAt < 86400000 ? clock(c.lastActivityAt) : new Date(c.lastActivityAt).toLocaleDateString([], { month: 'short', day: 'numeric' }));
 }
+
+// Why a chat needs you: the question, what it is blocked on, or the error.
+function reason(c) { return ['waiting', 'blocked', 'failed'].includes(c.status) && c.detail || ''; }
+
+function failedAgents(c, team) { return c.failedCount ?? team.filter(a => a.status === 'failed' && !a.acknowledged).length; }
+
+function needsYou(c, team) { return ['waiting', 'blocked', 'unread', 'failed'].includes(c.status) || !!failedAgents(c, team); }
 
 function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
@@ -752,7 +767,7 @@ function newChatCard() {
   k.usage=el('button',{class:'tokenLink sessionUsage',title:'Token breakdown'});
   k.resolve=el('button',{class:'ack'});
   k.sub = el('div',{class:'sub'},k.facts,k.usage,k.link,k.resolve);
-  k.box = el('article', {}, el('div',{class:'topline'},k.fold,k.read,k.pin,k.inspect),k.sub,k.agents);
+  k.box = el('article', {}, el('div',{class:'topline'},k.fold,k.read,k.pin,k.inspect),k.reason=el('div',{class:'reason'}),k.sub,k.agents);
   return k;
 }
 
@@ -779,6 +794,10 @@ function chatCard(c, agents, now) {
   k.pill.className = 'pill ' + key;
   setText(k.title, c.title);
   k.title.title = c.title;
+  const said=reason(c);
+  k.reason.hidden=!said;
+  k.reason.classList.toggle('failed',c.status==='failed');
+  setText(k.reason,said); k.reason.title=said;
   const running = agents.filter(a => a.status === 'working');
   const finished = agents.filter(a => a.status !== 'working');
   const total = running.length + (c.finishedAgents ?? finished.length);
@@ -792,7 +811,7 @@ function chatCard(c, agents, now) {
   k.resolve.hidden=!targets.length||privateMode.checked;
   if(!k.resolve.hidden)paintAck(k.resolve,restore,targets.length);
   k.resolve.onclick=()=>acknowledge(targets,restore);
-  const failedCount=c.failedCount??failures.length;
+  const failedCount=failedAgents(c,agents);
   k.failure.hidden=!failedCount;
   setText(k.failureNumber,String(failedCount));
   k.failure.title=failedCount+(failedCount===1?' agent failed':' agents failed');
@@ -808,13 +827,13 @@ function chatCard(c, agents, now) {
   const narrow=window.innerWidth<=640 || view==='board';
   setText(k.facts, [
     accounts.length>1&&(!acct?c.provider:narrow?label(acct):source(acct)), (!narrow||lastBoard.root==='/')&&(c.project || lastBoard.project),
-    c.startedAt && dur((done || key === 'failed' || key === 'turn' ? c.lastActivityAt : now) - c.startedAt) + (narrow?'':' duration'),
+    c.startedAt && dur((done || key === 'failed' || key === 'turn' || c.status === 'blocked' ? c.lastActivityAt : now) - c.startedAt) + (narrow?'':' duration'),
     !narrow && 'Active ' + new Date(c.lastActivityAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}),
     failedView && LABEL[c.status],
     c.parentId && 'Started from another chat',
     total && total + (total === 1 ? ' agent' : ' agents') + (running.length ? ', ' + running.length + ' running' : ''),
   ].filter(Boolean).join(' · '));
-  k.read.hidden=c.status!=='unread'&&!c.boardRead;
+  k.read.hidden=!['unread','blocked'].includes(c.status)&&!c.boardRead;
   k.read.title=c.boardRead?'Mark unread on board':'Mark read on board';
   k.read.setAttribute('aria-label',k.read.title);
   k.read.onclick=()=>markRead(c);
@@ -842,7 +861,7 @@ function chatCard(c, agents, now) {
 
 const sectionBoxes = {};
 const moreChats = {};
-for (const status of ['done', 'unread']) {
+for (const status of ['done', 'unread', 'blocked']) {
   moreChats[status] = moreButton(() => { unfolded[status] = !unfolded[status]; });
   moreChats[status].style.marginLeft = '0';
 }
@@ -875,7 +894,7 @@ function render(b) {
   const byOwner = {};
   for (const a of b.agents) (byOwner[a.ownerId] ||= []).push(a);
 
-  document.getElementById('old').hidden = b.version >= 4;
+  document.getElementById('old').hidden = b.version >= 6;
 
   // Each chat with its agents under it: what needs you first, then what is running.
   const everything = b.root === '/';
@@ -890,19 +909,19 @@ function render(b) {
     }else if(stateFilter.value==='failed'){
       if(c.status!=='failed' && !team.some(a=>a.status==='failed'&&!a.acknowledged) && !c.failedCount)return false;
     }else{
-      if(focusMode.checked && c.status==='done')return false;
+      if(focusMode.checked && c.status==='done' && !failedAgents(c,team))return false;
       if(stateFilter.value && c.status!==stateFilter.value)return false;
     }
     if (agentFilter.value === 'any' && !team.length || agentFilter.value === 'none' && team.length ||
         agentFilter.value === 'running' && !team.some(a => a.status === 'working')) return false;
-    return !query || [c.title,c.project,...team.flatMap(a => [a.title,a.model,a.prompt,a.outputPreview,a.current])]
+    return !query || [c.title,c.project,reason(c),...team.flatMap(a => [a.title,a.model,a.prompt,a.outputPreview,a.current])]
       .some(t => t && t.toLowerCase().includes(query));
   });
-  const attention=matches.filter(c=>['waiting','unread','failed'].includes(c.status)).length;
+  const attention=matches.filter(c=>needsYou(c,byOwner[c.id]||[])).length;
   setText(get('counts'),matches.length+' total · '+attention+(attention===1?' needs':' need')+' attention · '+matches.filter(c=>c.status==='working').length+' working');
   const failedView=stateFilter.value==='failed';
   if(failedView){
-    const failures=matches.reduce((n,c)=>n+(c.failedCount??(byOwner[c.id]||[]).filter(a=>a.status==='failed'&&!a.acknowledged).length),0);
+    const failures=matches.reduce((n,c)=>n+failedAgents(c,byOwner[c.id]||[]),0);
     setText(get('counts'),matches.length+' matching session'+(matches.length===1?'':'s')+' · '+failures+' failed agent'+(failures===1?'':'s'));
   }
   empty.hidden = !!matches.length;
@@ -911,7 +930,7 @@ function render(b) {
   empty.querySelector('button').hidden = !b.chats.length&&!accountFilter;
   const chatGroup = (status, heading) => {
     const list = matches.filter(c => status==='pinned'?pins.has(c.id):!pins.has(c.id) && c.status === status)
-      .sort((x, y) => status === 'done' || status === 'unread' ? y.lastActivityAt - x.lastActivityAt : x.lastActivityAt - y.lastActivityAt);
+      .sort((x, y) => ['done', 'unread', 'blocked', 'failed'].includes(status) ? y.lastActivityAt - x.lastActivityAt : x.lastActivityAt - y.lastActivityAt);
     const limit = status === 'unread' && !everything ? Infinity : CHATS_SHOWN[status] ?? Infinity;
     const fold = list.length > limit;
     const shown = fold && !unfolded[status] ? list.slice(0, limit) : list;
@@ -937,18 +956,19 @@ function render(b) {
   ].filter(Boolean):[
     chatGroup('pinned','Pinned'),
     chatGroup('waiting', 'Needs your answer'),
-    // Across all projects unread chats pile up, so what is running goes above them.
-    ...(everything ? ['working', 'unread'] : ['unread', 'working']).map(st =>
-      chatGroup(st, st === 'unread' ? 'Your turn' : 'Working')),
     chatGroup('failed', 'Failed'),
+    // Across all projects these pile up, so what is running goes above them.
+    ...(everything ? ['working', 'blocked', 'unread'] : ['blocked', 'unread', 'working']).map(st => chatGroup(st, LABEL[st])),
     chatGroup('done', 'Done'),
   ].filter(Boolean));
 
-  const asks = b.chats.filter(c => c.status === 'waiting');
+  // A blocked chat you have already looked at stays in its group, but stops calling for you.
+  const asks = b.chats.filter(c => c.status === 'waiting' || c.status === 'blocked' && !c.seen);
+  const failed = b.chats.filter(c => c.status === 'failed');
   const turns = b.chats.filter(c => c.status === 'unread');
   const working = b.chats.filter(c => c.status === 'working').length;
   const banner = document.getElementById('banner');
-  banner.hidden = !stale && (matches.length !== b.chats.length || (!asks.length && !turns.length));
+  banner.hidden = !stale && (matches.length !== b.chats.length || (!asks.length && !failed.length && !turns.length));
   if (stale) {
     banner.className = 'banner';
     banner.replaceChildren(el('strong', { text: 'Not updating: the board server isn\'t answering' }),
@@ -961,14 +981,18 @@ function render(b) {
     banner.className = 'banner ask';
     banner.replaceChildren(el('strong', { text: asks.length === 1 ? '1 chat needs your answer' : asks.length + ' chats need your answer' }),
       el('span', { text: asks.map(c => c.title).join(' · ') }));
+  } else if (failed.length) {
+    banner.className = 'banner fail';
+    banner.replaceChildren(el('strong', { text: failed.length + (failed.length === 1 ? ' chat failed' : ' chats failed') }),
+      el('span', { text: failed.map(c => c.title + (c.detail ? ': ' + c.detail : '')).join(' · ') }));
   } else if (turns.length) {
     banner.className = 'banner turn';
     banner.replaceChildren(el('strong',{text:turns.length + (turns.length === 1 ? ' session ready for review' : ' sessions ready for review')}));
   }
 
-  const count = asks.length + turns.length;
-  document.title = (asks.length ? '(' + asks.length + ') Needs you · ' : turns.length ? '(' + turns.length + ') Your turn · ' : '') + name;
-  setFavicon(asks.length ? '#d97706' : turns.length ? '#7c5cd6' : working ? '#2f80ed' : '#3a9a4a', count);
+  const count = asks.length + failed.length + turns.length;
+  document.title = (asks.length ? '(' + asks.length + ') Needs you · ' : failed.length ? '(' + failed.length + ') Failed · ' : turns.length ? '(' + turns.length + ') Your turn · ' : '') + name;
+  setFavicon(asks.length ? '#d97706' : failed.length ? '#be3844' : turns.length ? '#7c5cd6' : working ? '#2f80ed' : '#3a9a4a', count);
 }
 
 const picker = document.getElementById('picker');
@@ -1002,6 +1026,7 @@ function notify(b) {
       if (c.status === was) continue;
       if (c.provider==='Codex' && c.status==='done' && was==='working') alertFor(c,'finished',1);
       else if (c.status === 'waiting') alertFor(c, 'needs your answer', 2);
+      else if (c.status === 'blocked' && !c.seen) alertFor(c, 'is blocked on you', 2);
       else if (c.status === 'failed') alertFor(c,'failed',2);
       else if (c.status === 'unread' && was !== 'waiting') alertFor(c, 'finished: your turn', 1);
     }
@@ -1014,7 +1039,7 @@ function alertFor(c, what, beeps) {
   chime(beeps);
   if ('Notification' in window && Notification.permission === 'granted') {
     let n;
-    try { n = new Notification(c.title, { body: what, tag: c.id }); } catch { return; }
+    try { n = new Notification(c.title, { body: what + (reason(c) ? ': ' + reason(c) : ''), tag: c.id }); } catch { return; }
     n.onclick = () => { window.focus(); if (c.link) openChat(c); n.close(); };
   }
 }
@@ -1184,12 +1209,12 @@ provider.onchange=accountChange;
 function protectedData(b) {
   if(!privateMode.checked) return b;
   return {...b,project:'Private',projects:null,error:b.error?'Source unavailable':null,agents:[],
-    chats:b.chats.map((c,i)=>({...c,ackCount:b.agents.some(a=>a.ownerId===c.id&&a.acknowledged),failedCount:b.agents.filter(a=>a.ownerId===c.id&&a.status==='failed'&&!a.acknowledged).length,title:'Session '+(i+1),project:'Private',link:null,finishedAgents:0}))};
+    chats:b.chats.map((c,i)=>({...c,ackCount:b.agents.some(a=>a.ownerId===c.id&&a.acknowledged),failedCount:b.agents.filter(a=>a.ownerId===c.id&&a.status==='failed'&&!a.acknowledged).length,title:'Session '+(i+1),project:'Private',detail:'',link:null,finishedAgents:0}))};
 }
 function muted(c) {
   const t=new Date().toTimeString().slice(0,5), a=setting('from'), b=setting('until');
   if(setting('quiet') && (a<=b?t>=a&&t<b:t>=a||t<b)) return true;
-  return !setting(({waiting:'answers',unread:'completions',done:'completions',failed:'failures',quota:'quota'})[c.status]);
+  return !setting(({waiting:'answers',blocked:'answers',unread:'completions',done:'completions',failed:'failures',quota:'quota'})[c.status]);
 }
 function badge(node,name) {
   name=name||'Local';
@@ -1217,11 +1242,11 @@ function inspect(c) {
 async function updateDrawer(c) {
   if(!c || privateMode.checked) return closeDrawer();
   const team=lastBoard.agents.filter(a=>a.ownerId===c.id);
-  const key=JSON.stringify([c.id,c.status,c.lastActivityAt,team.map(a=>a.lastActivityAt)]);
+  const key=JSON.stringify([c.id,c.status,c.detail,c.lastActivityAt,team.map(a=>a.lastActivityAt)]);
   if(selectedKey===key)return;
   selectedKey=key;
   get('subject').textContent=c.title;
-  get('byline').textContent=[accounts.length>1&&c.provider,c.project,LABEL[c.status]].filter(Boolean).join(' · ');
+  get('byline').textContent=[accounts.length>1&&c.provider,c.project,LABEL[c.status]].filter(Boolean).join(' · ')+(reason(c)?': '+reason(c):'');
   const response=get('response');
   get('sessionTokens').replaceChildren();
   response.textContent='Loading…';get('timeline').replaceChildren();
@@ -1291,12 +1316,14 @@ palette.onclick=e=>{if(e.target===palette)palette.close()};
 const sampleTime=Date.now();
 function sampleBoard(){
   const chats=[
-    ['Review checkout copy','Studio','waiting','Should the confirmation show the delivery date or a range?'],
+    ['Review checkout copy','Studio','waiting','Should the confirmation show the delivery date or a range?','Should the confirmation show the delivery date or a range?'],
     ['Build the project explorer','Atlas','working','The navigation is in place. I’m checking keyboard access and narrow screens.'],
     ['Audit keyboard navigation','Studio','unread','Fixed the focus order and added Escape handling to the project switcher.'],
+    ['Publish the style guide','Studio','blocked','The guide is built and checked.','Choose whether it goes on the public site or stays internal.'],
+    ['Import customer list','Atlas','failed','Read the first 200 rows.','API Error: Rate limit reached'],
     ['Refresh documentation','Atlas','done','Updated installation steps and verified the examples.'],
     ['Prepare release notes','Studio','done','Drafted the release notes from the last six changes.']
-  ].map(([title,project,status,sample],i)=>({id:'sample'+i,title,project,status,sample,provider:i%2?'Codex':'Claude',
+  ].map(([title,project,status,sample,detail=''],i)=>({id:'sample'+i,title,project,status,sample,detail,provider:i%2?'Codex':'Claude',
     startedAt:sampleTime-900000-i*360000,lastActivityAt:sampleTime-60000-i*120000,
     waitingSince:i===0?sampleTime-60000:null,turnStartedAt:i===1?sampleTime-240000:null}));
   const agents=['Check component styles','Test keyboard navigation'].map((title,i)=>({title,id:'agent'+i,ownerId:'sample2',type:'Reviewer',status:'done',
@@ -1306,7 +1333,7 @@ function sampleBoard(){
   for(const a of agents)a.tokens={input_tokens:13200,output_tokens:2730,cache_read_input_tokens:49200};
   const accounts=['Personal','Work','Codex'].map((name,i)=>({name,id:['personal','work','Codex'][i],app:i===2?'Codex':'Claude',at:sampleTime,
     windows:{'5 hours':{used:[62,31,48][i],reset:sampleTime+6100000},Weekly:{used:38,reset:sampleTime+190000000}}}));
-  return {root:'/',version:5,updatedAt:Date.now(),chats,agents,accounts};
+  return {root:'/',version:6,updatedAt:Date.now(),chats,agents,accounts};
 }
 
 const namespace=demo?'sb-sample-':'sb-live-';
@@ -1431,7 +1458,7 @@ function scoped(b){
   });
   for(const [i,c] of chats.entries()){
     if(isAcknowledged(c))chats[i]={...c,status:'done',acknowledged:true};
-    if(c.status==='unread' && readThrough[c.id]===(demo?c.id:c.lastActivityAt))
+    if(['unread','blocked'].includes(c.status) && readThrough[c.id]===(demo?c.id:c.lastActivityAt))
       chats[i]={...c,status:'done',boardRead:true};
   }
   const ids=new Set(chats.map(c=>c.id));
